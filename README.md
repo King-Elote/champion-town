@@ -23,7 +23,7 @@ bash play_from_vm.sh
 
 Click **Champion Town controls** in Ubuntu, press **Enter**, and watch the board monitor. WASD and the arrow keys support held movement. Space performs an action, X goes back, and Shift+Q quits. Audio plays through Ubuntu. For the CPU-rendered version, run `bash play_from_vm.sh --engine-cpu`. Both modes use the supplied game FPGA image for display. After a board power cycle, run the `apply.sh` command again before starting the game.
 
-To try a game-code edit, quit the game, repeat the source copy and Make commands, then relaunch. For FPGA design edits, see `fpga/build_game.sh`, which builds from a copy of the tutorial GHRD. The ready-to-load files in `fpga/demo/` are the compiled demo hardware.
+To try a game-code edit, quit the game, repeat the source copy and Make commands, then relaunch. For FPGA design edits, use the Quartus Prime Lite 22.1 toolchain with Cyclone V support and `dtc`. From the repository root run `(cd fpga/quartus && bash ../build_game.sh ..)`. This stages the custom IP, generates the Platform Designer system, and builds the RBF and DTBO in `fpga/quartus/output_files/`. The ready-to-load files in `fpga/demo/` are the compiled demo hardware.
 
 ## Sports
 
