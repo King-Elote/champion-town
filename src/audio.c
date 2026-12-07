@@ -31,6 +31,22 @@ static const int duration[NUM_SOUNDS] = {
     [SND_POINT] = MS(340),  [SND_WIN] = MS(1500),   [SND_LOSE] = MS(1500),
     [SND_SELECT] = MS(60),  [SND_POST] = MS(650),   [SND_FOUL] = MS(420),
 };
+/* Table sine: the board's ARM must mix 12,000 samples a second next to the
+ * game loop, and a libm sinf() per voice per sample is too slow there. */
+#define SINE_BITS 12
+#define SINE_N (1 << SINE_BITS)
+static float sine_table[SINE_N];
+static void sine_init(void)
+{
+    int i;
+    if (sine_table[SINE_N / 4] != 0) return;
+    for (i = 0; i < SINE_N; i++) sine_table[i] = (float)sin(6.283185307179586 * i / SINE_N);
+}
+static inline float fsin(float radians)
+{
+    return sine_table[(int)(radians * (SINE_N / 6.28318531f)) & (SINE_N - 1)];
+}
+
 static int left[NUM_SOUNDS], beat, sample;
 static uint32_t noise_state = 1;
 static float filtered, bright;
@@ -94,20 +110,25 @@ static float music_sample(float noise)
         float ph = 2 * PI * lead * t;
         e = x * 12 < 1 ? x * 12 : 1;
         e *= m->pluck ? (1 - x) * (1 - x) : 1 - x * x;
-        value += e * m->lead_amp * (sinf(ph) + m->h2 * sinf(2 * ph) + m->h3 * sinf(3 * ph));
+        float v = fsin(ph);
+        if (m->h2 != 0) v += m->h2 * fsin(2 * ph);
+        if (m->h3 != 0) v += m->h3 * fsin(3 * ph);
+        value += e * m->lead_amp * v;
     }
     if (bass) {
         float ph = 2 * PI * bass * t;
         e = (x * 20 < 1 ? x * 20 : 1) * (1 - x);
-        value += e * m->bass_amp * (sinf(ph) + .3f * sinf(2 * ph) + m->fifth * sinf(1.5f * ph));
+        float v = fsin(ph) + .3f * fsin(2 * ph);
+        if (m->fifth != 0) v += m->fifth * fsin(1.5f * ph);
+        value += e * m->bass_amp * v;
     }
     if (d == 'k' || d == 'K') {
         float k = 1 - t / .12f;
-        if (k > 0) value += m->drum_amp * k * k * 6000 * sinf(2 * PI * (120 - 230 * t) * t);
+        if (k > 0) value += m->drum_amp * k * k * 6000 * fsin(2 * PI * (120 - 230 * t) * t);
     }
     if (d == 's' || d == 'S') {
         float k = 1 - t / .13f;
-        if (k > 0) value += m->drum_amp * k * k * (3800 * noise + 1400 * sinf(2 * PI * 190 * t));
+        if (k > 0) value += m->drum_amp * k * k * (3800 * noise + 1400 * fsin(2 * PI * 190 * t));
     }
     if (d == 'h' || d == 'K' || d == 'S') {
         float k = 1 - t / .035f;
@@ -120,8 +141,8 @@ static float music_sample(float noise)
 static float whistle(float age, float env, float noise)
 {
     /* Pea whistle: a bright tone warbled by the rattling pea, plus breath. */
-    float warble = sinf(2 * PI * 31 * age);
-    return env * ((3800 + 1500 * warble) * sinf(2 * PI * 2900 * age + 2.2f * warble)
+    float warble = fsin(2 * PI * 31 * age);
+    return env * ((3800 + 1500 * warble) * fsin(2 * PI * 2900 * age + 2.2f * warble)
                   + 900 * (noise - bright));
 }
 
@@ -136,55 +157,55 @@ static float effect(int i, float age, float e, float noise)
 {
     float x = 1 - e, band = bright - filtered, f, n;
     switch (i) {
-    case SND_KICK:   return e*e * (6500*sinf(2*PI*(130-260*age)*age) + 1600*noise);
-    case SND_CROWD:  return sinf(PI*e) * (14000*filtered + 850*sinf(2*PI*(720+40*age)*age)
-                                         + 700*sinf(2*PI*(430+25*sinf(2*PI*4*age))*age));
-    case SND_RACKET: return e*e*e * (6100*sinf(2*PI*485*age) + 4300*noise);
+    case SND_KICK:   return e*e * (6500*fsin(2*PI*(130-260*age)*age) + 1600*noise);
+    case SND_CROWD:  return fsin(PI*e) * (14000*filtered + 850*fsin(2*PI*(720+40*age)*age)
+                                         + 700*fsin(2*PI*(430+25*fsin(2*PI*4*age))*age));
+    case SND_RACKET: return e*e*e * (6100*fsin(2*PI*485*age) + 4300*noise);
     case SND_NET:    return e*e * (5600*noise - 4600*filtered);
-    case SND_START:  return e*e*e*e * 16000*noise + e*e * 5000*sinf(2*PI*(90-60*age)*age);
+    case SND_START:  return e*e*e*e * 16000*noise + e*e * 5000*fsin(2*PI*(90-60*age)*age);
     case SND_WHISTLE:
         return whistle(age, (x*30 < 1 ? x*30 : 1) * (e*10 < 1 ? e*10 : 1), noise);
     case SND_FOUL:   /* two sharp blasts */
         return whistle(age, (x < .38f || x > .5f) ? (e*10 < 1 ? e*10 : 1) : 0, noise);
-    case SND_BEEP:   return (e*20 < 1 ? e*20 : 1) * 4800*sinf(2*PI*880*age);
-    case SND_GO:     return (e*5 < 1 ? e*5 : 1) * (4800*sinf(2*PI*1320*age) + 1200*sinf(2*PI*660*age));
-    case SND_BOUNCE: return e*e*e * (7000*sinf(2*PI*(190-320*age)*age) + 1500*filtered);
-    case SND_RIM:    return e*e * (3400*sinf(2*PI*520*age) + 2400*sinf(2*PI*1240*age)
-                                  + 1500*sinf(2*PI*1975*age)) + e*e*e*e*3000*noise;
-    case SND_POST:   return e*e * (4200*sinf(2*PI*310*age) + 2600*sinf(2*PI*760*age)
-                                  + 1600*sinf(2*PI*1190*age)) + e*e*e*e*4000*noise;
-    case SND_GROAN:  return sinf(PI*e) * (11000*filtered + 1800*sinf(2*PI*(330-70*age)*age)
-                                         + 1100*sinf(2*PI*(250-50*age)*age));
-    case SND_CATCH:  return e*e * (6000*sinf(2*PI*(210-260*age)*age) + 6000*filtered);
-    case SND_STEP:   return e*e * (9000*filtered + 4000*sinf(2*PI*95*age));
-    case SND_SWING:  return sinf(PI*e) * 12000*band;
+    case SND_BEEP:   return (e*20 < 1 ? e*20 : 1) * 4800*fsin(2*PI*880*age);
+    case SND_GO:     return (e*5 < 1 ? e*5 : 1) * (4800*fsin(2*PI*1320*age) + 1200*fsin(2*PI*660*age));
+    case SND_BOUNCE: return e*e*e * (7000*fsin(2*PI*(190-320*age)*age) + 1500*filtered);
+    case SND_RIM:    return e*e * (3400*fsin(2*PI*520*age) + 2400*fsin(2*PI*1240*age)
+                                  + 1500*fsin(2*PI*1975*age)) + e*e*e*e*3000*noise;
+    case SND_POST:   return e*e * (4200*fsin(2*PI*310*age) + 2600*fsin(2*PI*760*age)
+                                  + 1600*fsin(2*PI*1190*age)) + e*e*e*e*4000*noise;
+    case SND_GROAN:  return fsin(PI*e) * (11000*filtered + 1800*fsin(2*PI*(330-70*age)*age)
+                                         + 1100*fsin(2*PI*(250-50*age)*age));
+    case SND_CATCH:  return e*e * (6000*fsin(2*PI*(210-260*age)*age) + 6000*filtered);
+    case SND_STEP:   return e*e * (9000*filtered + 4000*fsin(2*PI*95*age));
+    case SND_SWING:  return fsin(PI*e) * 12000*band;
     case SND_DIVE:
-        f = sinf(PI*(x < .7f ? x/.7f : 1)) * 11000*band;
-        if (x > .68f) { n = 1 - (x - .68f) / .32f; f += n*n * (6500*sinf(2*PI*85*age) + 6000*filtered); }
+        f = fsin(PI*(x < .7f ? x/.7f : 1)) * 11000*band;
+        if (x > .68f) { n = 1 - (x - .68f) / .32f; f += n*n * (6500*fsin(2*PI*85*age) + 6000*filtered); }
         return f;
     case SND_POINT: {
         float l = age < .1f ? age : age - .1f;
         f = age < .1f ? E5 : A5;
         n = note_env(l, age < .1f ? .1f : .24f);
-        return n * 4600 * (sinf(2*PI*f*l) + .3f*sinf(4*PI*f*l)); }
+        return n * 4600 * (fsin(2*PI*f*l) + .3f*fsin(4*PI*f*l)); }
     case SND_WIN: {
         static const short arp[4] = { C5, E5, G5, 1047 };
         int k = (int)(age / .11f);
         if (k < 4) {
             float l = age - k * .11f;
-            return note_env(l, .11f) * 5200 * (sinf(2*PI*arp[k]*l) + .33f*sinf(6*PI*arp[k]*l));
+            return note_env(l, .11f) * 5200 * (fsin(2*PI*arp[k]*l) + .33f*fsin(6*PI*arp[k]*l));
         }
         f = age - .44f; n = note_env(f, 1.06f);
-        return n * 2400 * (sinf(2*PI*C5*f) + sinf(2*PI*E5*f) + sinf(2*PI*G5*f) + sinf(2*PI*1047*f)); }
+        return n * 2400 * (fsin(2*PI*C5*f) + fsin(2*PI*E5*f) + fsin(2*PI*G5*f) + fsin(2*PI*1047*f)); }
     case SND_LOSE: {
         static const short sad[4] = { G4, 370, F4, E4 };
         int k = (int)(age / .3f);
         float l = age - (k < 3 ? k : 3) * .3f, len = k < 3 ? .3f : .6f;
         if (k > 3) k = 3;
-        f = sad[k] * (k == 3 ? 1 + .02f * sinf(2*PI*6*l) : 1);
+        f = sad[k] * (k == 3 ? 1 + .02f * fsin(2*PI*6*l) : 1);
         n = note_env(l, len);
-        return n * 4200 * (sinf(2*PI*f*l) + .5f*sinf(4*PI*f*l) + .3f*sinf(6*PI*f*l)); }
-    case SND_SELECT: return e*e * 4200*sinf(2*PI*1180*age);
+        return n * 4200 * (fsin(2*PI*f*l) + .5f*fsin(4*PI*f*l) + .3f*fsin(6*PI*f*l)); }
+    case SND_SELECT: return e*e * 4200*fsin(2*PI*1180*age);
     }
     return 0;
 }
@@ -225,7 +246,7 @@ static void *stream_audio(void *arg)
     long (*write_frames)(snd_pcm_t *,const void *,unsigned long) = NULL;
     int (*recover)(snd_pcm_t *,int,int) = NULL;
     int (*pcm_close)(snd_pcm_t *) = NULL;
-    int i, fifo = -1, offset = BLOCK, idle = 0;
+    int i, fifo = -1, offset = BLOCK, idle = 0, slow_warned = 0;
     int16_t buf[BLOCK];
     struct timespec next_block = {0, 0};
 
@@ -277,8 +298,17 @@ static void *stream_audio(void *arg)
         pthread_mutex_unlock(&lock);
         if (stop) break;
         if (offset == BLOCK) {
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
             for (i = 0; i < BLOCK; i++) buf[i] = mix_sample();
             offset = 0;
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            /* One block is 8 ms of sound. Say so once if mixing it took longer. */
+            if (!slow_warned && (t1.tv_sec - t0.tv_sec) * 1000000000L + t1.tv_nsec - t0.tv_nsec
+                    > 1000000000L / RATE * BLOCK) {
+                slow_warned = 1;
+                fprintf(stderr, "Audio mixer is slower than real time; sound will break up.\r\n");
+            }
         }
         int count = BLOCK - offset;
         if (fifo >= 0) {
@@ -340,6 +370,7 @@ void audio_start(void)
     const char *device = getenv("CHAMPION_AUDIO");
     if (!device || !*device) device = "default";
     if (!strcmp(device,"off")) return;
+    sine_init();
     started = pthread_create(&thread,NULL,stream_audio,(void *)device) == 0;
     if (!started) fprintf(stderr,"Could not start audio worker.\n");
 }
@@ -393,6 +424,7 @@ int audio_preview(void)
     fwrite(&rate,4,1,stdout); fwrite(&byte_rate,4,1,stdout);
     fwrite(&align,2,1,stdout); fwrite(&bits,2,1,stdout);
     fwrite("data",1,4,stdout); fwrite(&bytes,4,1,stdout);
+    sine_init();
     music = MUS_TOWN;
     for (uint32_t i = 0; i < total; i++) {
         if (i == (uint32_t)RATE) music = MUS_NONE;
