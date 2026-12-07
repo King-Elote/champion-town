@@ -336,7 +336,8 @@ static void draw_tile(int t, int sx, int sy, int tx, int ty)
         pset(sx + 5, sy + 3, RGB(1, 6, 0)); pset(sx + 6, sy + 3, RGB(1, 6, 0));
         break;
     case T_WATER: {
-        int ph = (int)((g_tick / 12 + tx * 3 + ty) % 8);
+        /* static ripples: the FPGA tiles are captured once, so both versions match */
+        int ph = (tx * 3 + ty) % 8;
         rect(sx, sy, TILE, TILE, RGB(0, 2, 3));
         rect(sx + ph, sy + 4, 5, 1, RGB(2, 5, 3));
         rect(sx + ((ph + 5) % 12), sy + 11, 4, 1, RGB(2, 5, 3));

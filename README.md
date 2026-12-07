@@ -4,26 +4,111 @@ An original top-down sports adventure for the DE10-Nano. Walk around a small
 town, step into each sports building, and win its minigame to earn a trophy.
 Collect all four trophies to fill the Hall of Champions.
 
-## Run the board demo
+## FPGA acceleration (ENEB 454 final project)
 
-Use the course DE10-Nano Xfce hot-swap SD image, a board monitor on HDMI, and an Ubuntu VM with the board's USB OTG network device attached. The commands below run in Ubuntu. They assume SSH access to `root@192.168.7.1`, GCC and Make on the board, and Python 3, GTK 3 (PyGObject) and `aplay` in the VM.
+**One application, two ways.** The town is drawn either
+
+* **CPU-only** (`--engine-cpu`): the ARM renders all 320x240 pixels in
+  software into an ordinary cached RAM frame, then copies the 76.8 KB frame
+  to the FPGA, which only scans it out to HDMI; or
+* **FPGA-accelerated** (`--engine`, the default): our Verilog engine
+  (`fpga/rtl/video_engine.v`) draws the scrolling 64x64 tile map and the
+  16x16 sprites itself, one line ahead of the HDMI beam. Per frame the ARM only
+  writes 2 scroll registers and 4 sprite words over the HPS-to-FPGA bridge.
+  Tiles, sprite patterns and the map are uploaded once at startup (setup,
+  outside the timer). HUD and dialog text are an overlay re-sent only when
+  they change. The minigames are drawn by the ARM in both modes.
+
+Both versions run on the same hot-swapped FPGA image, so the comparison is
+fair. The metric is **ARM time per frame** (and the frame rate it allows).
+The display itself is locked to 60 Hz in both versions.
+
+**Correctness first.** `--engine-bench` (and `--check` on a PC) render the same
+walk frames both ways. The CPU frame from `world_draw()` is compared pixel by pixel with
+the frame that a bit-exact C model of the RTL builds from exactly the data
+the driver gave the engine. The engine's RAMs are write-only, so this is how
+we can read the picture back. On the board it also reads the engine's own
+`SPR_DRAWN` counter, which counts the sprite lines the hardware really drew,
+and checks it against the model. It prints `MATCH` or `MISMATCH`.
+
+**Measuring.** The same `clock_gettime(CLOCK_MONOTONIC)` timer is used for both
+versions, built with `-O2`. Each version runs 5 times and the median is
+reported, at 1, 2 and 4 people on screen. Inside the timer: all ARM work for
+one frame. For CPU-only that means software render plus frame copy, and the
+two are shown separately. For FPGA it means register and sprite writes. Outside the timer: bitstream load,
+tile/sprite upload, and the vsync wait. The CPU version renders into normal
+cached memory, which is its fastest layout. Only the final copy goes to the
+FPGA's uncached bridge window, because the hardware needs the frame there.
+
+**Live metric.** While playing, the top of the town screen (or the bottom of a
+minigame) shows `FPGA 60 FPS  ARM 0.03 MS` or `ARM 60 FPS  ARM 9.80 MS`: frames shown in the last
+second and the ARM's average work per frame. The terminal prints the same
+numbers every 5 seconds. At startup the terminal says which renderer is active.
+
+### Rebuild and run from the zip (Ubuntu 22.04 VM from tutorial 1)
+
+Requirements: tutorial 1's VM with Quartus Prime Lite 22.1std (Cyclone V),
+its `PATH` set up as in tutorial 1, and SSH to the board at `root@192.168.7.1`
+over USB. Extra packages:
 
 ```bash
-git clone https://github.com/achong2318/champion-town.git
-cd champion-town
-board=root@192.168.7.1
-demo=/home/root/Final_Project/champion-demo
-ssh "$board" "mkdir -p '$demo/champion_town'"
-scp -r src Makefile "$board:$demo/champion_town/"
-scp fpga/demo/* "$board:$demo/"
-ssh "$board" "cd '$demo/champion_town' && make -B"
-ssh "$board" "cd '$demo' && sh apply.sh"
-bash play_from_vm.sh
+sudo apt install device-tree-compiler gcc make python3-gi gir1.2-gtk-3.0 alsa-utils
 ```
 
-Click **Champion Town controls** in Ubuntu, press **Enter**, and watch the board monitor. WASD and the arrow keys support held movement. Space performs an action, X goes back, and Shift+Q quits. Audio plays through Ubuntu. For the CPU-rendered version, run `bash play_from_vm.sh --engine-cpu`. Both modes use the supplied game FPGA image for display. After a board power cycle, run the `apply.sh` command again before starting the game.
+1. Unpack and enter the project:
+   ```bash
+   unzip champion-town.zip -d ~/champion-town && cd ~/champion-town
+   ```
+2. Optional PC check of the C code (no board needed). It should end with `Result : MATCH`:
+   ```bash
+   make && ./champion_town --check
+   ```
+3. Build the bitstream and the overlay (about 15 to 30 minutes):
+   ```bash
+   (cd fpga/quartus && bash ../build_game.sh ..)
+   cp fpga/quartus/output_files/champion_town.rbf fpga/quartus/output_files/champion_town.dtbo fpga/demo/
+   ```
+   This adds `fpga/ip/video_engine_hw.tcl` and the Verilog to the Platform Designer system (`fpga/add_engine.tcl`), generates it, compiles
+   `DE10_NANO_SoC_GHRD.qpf`, converts the `.sof` to `champion_town.rbf`, and
+   compiles `fpga/champion_town.dts` into `champion_town.dtbo`. The repository
+   already ships a compiled copy of both in `fpga/demo/`, so you can skip this step.
+4. Copy everything to the board and build the C program there (gcc 4.6, `-O2`):
+   ```bash
+   board=root@192.168.7.1
+   demo=/home/root/Final_Project/champion-demo
+   ssh "$board" "mkdir -p '$demo/champion_town'"
+   scp -r src Makefile "$board:$demo/champion_town/"
+   scp fpga/demo/* "$board:$demo/"
+   ssh "$board" "cd '$demo/champion_town' && make -B"
+   ```
+5. Hot swap the FPGA image while Linux keeps running:
+   ```bash
+   ssh "$board" "cd '$demo' && sh apply.sh"
+   ```
+   Expected: `Game overlay applied` and `TILE ID verified; frame counter advanced by 15`
+   (or a similar number of frames).
+6. Correctness and speedup, both versions:
+   ```bash
+   ssh "$board" "cd '$demo/champion_town' && ./champion_town --engine-bench"
+   ```
+   Expected shape (fill in your board's numbers):
+   ```
+   Correctness, 1 person: CPU frame vs FPGA frame MATCH (24/24 frames identical); hardware sprite lines MATCH (24/24)
+   ...
+   people       CPU ms/frame  (render+copy)    FPGA ms/frame    speedup  CPU FPS*
+   1                  x.xxxx  x.xxx+x.xxx             x.xxxx       xx.x      xxx
+   ...
+   Result : MATCH
+   ```
+7. Play both versions, one after the other, with the live counter on screen:
+   ```bash
+   bash play_from_vm.sh               # FPGA-accelerated
+   bash play_from_vm.sh --engine-cpu  # CPU-only
+   ```
+   Click **Champion Town controls**, press **Enter**, walk around town, and
+   watch the counter. Shift+Q quits. On quit, the terminal prints how many frames the FPGA drew.
 
-To try a game-code edit, quit the game, repeat the source copy and Make commands, then relaunch. For FPGA design edits, use the Quartus Prime Lite 22.1 toolchain with Cyclone V support and `dtc`. From the repository root run `(cd fpga/quartus && bash ../build_game.sh ..)`. This stages the custom IP, generates the Platform Designer system, and builds the RBF and DTBO in `fpga/quartus/output_files/`. The ready-to-load files in `fpga/demo/` are the compiled demo hardware.
+After a board power cycle, repeat step 5 before playing.
 
 ## Sports
 

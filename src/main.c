@@ -56,6 +56,44 @@ static void back_to_town(void)
     go(S_WORLD);
 }
 
+/* ------------------------------------------------- live metric (HUD) */
+/* Frames shown in the last second and the ARM's average work per frame
+ * (drawing + handing the frame to the display), timed with the same
+ * CLOCK_MONOTONIC clock as the benchmark. */
+static char hud_text[48];
+static unsigned hud_version;
+
+static void hud_draw(void)
+{
+    int w = text_width(hud_text, 1), y = state == S_WORLD ? 6 : SCR_H - 9;
+    int x = state == S_WORLD ? 76 : 2;
+    if (!hud_text[0]) return;
+    rect(x - 2, y - 2, w + 4, 11, C_BLACK);
+    text(x, y, hud_text, C_YELLOW, 1);
+}
+
+static void hud_update(double now, double work_ms, int fpga)
+{
+    static double t0, work, last_print;
+    static int frames, fpga_frames;
+    if (t0 == 0) t0 = last_print = now;
+    work += work_ms; frames++; fpga_frames += fpga;
+    if (now - t0 >= 1.0) {
+        double ms = work / frames;
+        const char *who = fpga_frames * 2 > frames ? "FPGA" : "ARM";
+        snprintf(hud_text, sizeof(hud_text), "%s %d FPS  ARM %.2f MS", who,
+                 (int)(frames / (now - t0) + 0.5), ms);
+        hud_version++;
+        engine_hud_key = hud_version;
+        if (now - last_print >= 5.0) {
+            fprintf(stderr, "[%s] %.1f fps shown, ARM work %.3f ms/frame (ARM could do %.0f fps)\r\n",
+                    who, frames / (now - t0), ms, ms > 0 ? 1000.0 / ms : 0.0);
+            last_print = now;
+        }
+        t0 = now; work = 0; frames = fpga_frames = 0;
+    }
+}
+
 static double now_s(void)
 {
     struct timespec t;
@@ -248,6 +286,13 @@ int main(int argc, char **argv)
 
     if (argc == 2 && !strcmp(argv[1], "--audio-preview")) return audio_preview();
 
+    /* --check: run the CPU-vs-FPGA-model comparison and timing without a
+     * board (a RAM stand-in replaces the engine). For PCs and the VM. */
+    if (argc >= 2 && !strcmp(argv[1], "--check")) {
+        engine_open_fake();
+        return engine_benchmark(argc >= 3 && atoi(argv[2]) > 0 ? atoi(argv[2]) : 120);
+    }
+
     /* --engine [hexbase] / --engine-bench [frames]: use the custom FPGA image */
     if (argc >= 2 && !strncmp(argv[1], "--engine", 8)) {
         use_engine = 1;
@@ -276,6 +321,7 @@ int main(int argc, char **argv)
         hw_shutdown();
         return r;
     }
+    engine_hud = hud_draw;
     audio_start();
     records_load();
     state = S_TITLE;
@@ -298,14 +344,21 @@ int main(int argc, char **argv)
             acc -= dt;
             steps++;
         }
-        if (use_engine) {
-            if (!cpu_renderer && state == S_WORLD && wipe == 0) engine_frame_world();   /* FPGA draws */
-            else { draw(); engine_frame_fb(); }                       /* ARM draws */
-            engine_wait_frame();
-        } else {
-            draw();
-            if (key_pressed(K_SHOT)) screenshot();
-            hw_present();
+        {
+            double w0 = now_s();
+            int fpga = 0;
+            if (use_engine) {
+                if (!cpu_renderer && state == S_WORLD && wipe == 0) { engine_frame_world(); fpga = 1; } /* FPGA draws */
+                else { draw(); hud_draw(); engine_frame_fb(); }                                       /* ARM draws */
+                hud_update(now_s(), (now_s() - w0) * 1000.0, fpga);
+                engine_wait_frame();
+            } else {
+                draw();
+                hud_draw();
+                if (key_pressed(K_SHOT)) screenshot();
+                hud_update(now_s(), (now_s() - w0) * 1000.0, 0);
+                hw_present();
+            }
         }
         frames++;
     }

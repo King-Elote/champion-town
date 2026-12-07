@@ -110,6 +110,9 @@ void engine_frame_fb(void);
 void engine_wait_frame(void);
 int  engine_benchmark(int frames);
 void engine_report(void);
+int  engine_open_fake(void);
+extern void (*engine_hud)(void);
+extern unsigned engine_hud_key;
 #define ENGINE_DEFAULT_BASE 0xC4000000u
 
 /* ---- audio.c ---- */

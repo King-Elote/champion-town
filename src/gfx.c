@@ -317,8 +317,9 @@ void draw_person(int x, int y, int dir, int frame, int scale, const Outfit *o)
     else
         legs = frame ? LEGS_SIDE1 : LEGS_SIDE0;
     /* shadow */
-    ellipse_fill(x + 6 * scale, y + 15 * scale, 5 * scale, 2 * scale, RGB(0, 2, 0) );
-    art(x, y - bob, body, 12, 13, flip, scale, o);
+    /* kept inside the 16-row sprite box so the FPGA sprite matches exactly */
+    ellipse_fill(x + 6 * scale, y + 14 * scale, 5 * scale, scale, RGB(0, 2, 0));
+    art(x, y + bob, body, 12, 13, flip, scale, o);   /* bob stays inside the 16-row sprite box */
     art(x, y + 13 * scale, legs, 12, 3, flip, scale, o);
 }
 
