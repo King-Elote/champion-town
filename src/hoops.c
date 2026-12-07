@@ -13,7 +13,20 @@
 #define BALL_R 5
 #define GRAV 0.15f
 #define SHOTS 10
-#define NEED 5
+
+static const struct {
+    float meter;        /* power meter speed */
+    int near, far;      /* how close / far the shooting spot can be */
+    int need;           /* baskets needed out of SHOTS */
+    int guide;          /* 2 = full predicted arc, 1 = short aim line, 0 = nothing */
+    int dots;
+} LV[4] = {
+    /* EASY   */ { 0.8f, 150, 110, 4, 2, 14 },
+    /* MEDIUM */ { 1.3f, 150,  70, 5, 1,  4 },
+    /* HARD   */ { 1.9f, 130,  40, 6, 1,  2 },
+    /* PRO    */ { 2.6f, 110,  20, 7, 0,  0 },
+};
+#define NEED (LV[difficulty].need)
 
 enum { READY, FLIGHT, SHOW };
 
@@ -25,8 +38,8 @@ static const char *msg;
 static void new_shot(void)
 {
     phase = READY;
-    sx = rnd(30, 150);
-    power = 0; pdir = 0.9f + 0.4f * difficulty;
+    sx = rnd(LV[difficulty].far, LV[difficulty].near);
+    power = 0; pdir = LV[difficulty].meter;
     msg = 0;
 }
 
@@ -44,6 +57,7 @@ static void bounce_point(float px, float py)
         float d = sqrtf(d2), nx = dx / d, ny = dy / d;
         float dot = vx * nx + vy * ny;
         if (dot < 0) {
+            if (dot < -0.4f) audio_play(SND_RIM);
             vx -= 1.7f * dot * nx;
             vy -= 1.7f * dot * ny;
             vx *= 0.85f; vy *= 0.85f;
@@ -68,6 +82,7 @@ static int hoops_update(void)
             vx = v * cosf(a); vy = -v * sinf(a);
             scored = 0; timer = 0;
             phase = FLIGHT;
+            audio_play(SND_SWING);
         }
         break;
     case FLIGHT: {
@@ -81,14 +96,19 @@ static int hoops_update(void)
             bounce_point(RIM_R, RIM_Y);
             if (!scored && old_x < BOARD_X && bx >= BOARD_X && by + BALL_R < BOARD_TOP) {
                 msg = "OUT OVER BOARD";
+                audio_play(SND_GROAN);
                 phase = SHOW; timer = 60;
                 return 0;
             }
             if (old_x < BOARD_X && bx + BALL_R >= BOARD_X &&
                 by + BALL_R >= BOARD_TOP && by - BALL_R < 112 && vx > 0) {
                 bx = BOARD_X - BALL_R; vx = -vx * 0.6f;
+                audio_play(SND_BOUNCE);
             }
-            if (by + BALL_R > FLOOR_Y) { by = FLOOR_Y - BALL_R; vy = -vy * 0.55f; vx *= 0.8f; }
+            if (by + BALL_R > FLOOR_Y) {
+                if (vy > 1.2f) audio_play(SND_BOUNCE);
+                by = FLOOR_Y - BALL_R; vy = -vy * 0.55f; vx *= 0.8f;
+            }
         }
         if (!scored && oy < RIM_Y && by >= RIM_Y && vy > 0 && bx > RIM_L + 2 && bx < RIM_R - 2) {
             audio_play(SND_NET);
@@ -98,6 +118,7 @@ static int hoops_update(void)
         if (timer > 200 || bx < -10 || bx > SCR_W + 10 ||
             (by > FLOOR_Y - BALL_R - 1 && fabsf(vy) < 0.6f && timer > 60) || (scored && timer > 0 && by > 180)) {
             msg = scored ? "BUCKET!" : "MISS";
+            audio_play(scored ? SND_CROWD : SND_GROAN);
             phase = SHOW; timer = 60;
         }
         break; }
@@ -153,8 +174,17 @@ static void hoops_draw(void)
     if (phase == READY) {
         float a = angle * 3.14159f / 180;
         bx = sx + 18; by = 166;
-        for (i = 1; i <= 4; i++)
-            circle_fill((int)(bx + cosf(a) * i * 9), (int)(by - sinf(a) * i * 9), 1, C_YELLOW);
+        if (LV[difficulty].guide == 2) {
+            /* Easy: show where the ball would go with the current power. */
+            float v = 4.0f + power * 0.04f, x = bx, y = by, dx = v * cosf(a), dy = -v * sinf(a);
+            int step;
+            for (step = 1; step <= LV[difficulty].dots * 4 && y < FLOOR_Y && x < BOARD_X; step++) {
+                dy += GRAV; x += dx; y += dy;
+                if (step % 4 == 0) circle_fill((int)x, (int)y, 1, C_YELLOW);
+            }
+        } else
+            for (i = 1; i <= LV[difficulty].dots; i++)
+                circle_fill((int)(bx + cosf(a) * i * 9), (int)(by - sinf(a) * i * 9), 1, C_YELLOW);
     }
     circle_fill((int)bx, (int)by, BALL_R, C_ORANGE);
     circle((int)bx, (int)by, BALL_R, C_BLACK);
@@ -169,10 +199,10 @@ static void hoops_draw(void)
         rect(6, 152 - h, 10, h, c);
     }
     text(4, 158, "PWR", C_WHITE, 1);
-    snprintf(buf, sizeof(buf), "SHOT %d/%d  MADE %d", shot + (shot < SHOTS ? 1 : 0), SHOTS, made);
-    rect(SCR_W - 132, 4, 128, 16, RGB(0, 0, 1));
-    frame_rect(SCR_W - 132, 4, 128, 16, C_WHITE);
-    text(SCR_W - 126, 9, buf, C_WHITE, 1);
+    snprintf(buf, sizeof(buf), "SHOT %d/%d  MADE %d/%d", shot + (shot < SHOTS ? 1 : 0), SHOTS, made, NEED);
+    rect(SCR_W - 146, 4, 142, 16, RGB(0, 0, 1));
+    frame_rect(SCR_W - 146, 4, 142, 16, C_WHITE);
+    text(SCR_W - 140, 9, buf, C_WHITE, 1);
     if (phase == READY) {
         snprintf(buf, sizeof(buf), "ANGLE %d  UP/DOWN  Z: SHOOT", angle);
         panel(40, 214, 240, 22);
@@ -188,6 +218,10 @@ const Minigame GAME_HOOPS = {
     "THE POWER METER ON THE LEFT SWINGS UP\n"
     "AND DOWN. PRESS Z TO SHOOT.\n"
     "OVER THE BACKBOARD IS OUT.\n\n"
-    "MAKE 5 OF 10 SHOTS TO WIN.",
-    hoops_start, hoops_update, hoops_draw
+    "MAKE ENOUGH OF 10 SHOTS TO WIN.",
+    hoops_start, hoops_update, hoops_draw,
+    { "NEED 4/10, CLOSE SPOTS, ARC PREVIEW",
+      "NEED 5/10, MID RANGE, AIM LINE",
+      "NEED 6/10, LONG SHOTS, FAST METER",
+      "NEED 7/10, DEEP SHOTS, NO GUIDE" }
 };

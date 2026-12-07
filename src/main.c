@@ -32,6 +32,30 @@ static int use_engine, cpu_renderer;
 static int wipe;            /* >0: closing wipe frames remaining */
 static int wipe_to;         /* state to enter after the wipe */
 
+static void go(int s);
+static const int game_music[NUM_GAMES] = { MUS_SOCCER, MUS_HOOPS, MUS_TENNIS, MUS_DASH };
+
+static void start_game(void)
+{
+    games[cur_game]->start();
+    audio_music(game_music[cur_game]);
+    go(S_PLAY);
+}
+
+static void show_result(int outcome)
+{
+    last_outcome = outcome;
+    state = S_RESULT;
+    audio_music(MUS_NONE);
+    audio_play(outcome == 1 ? SND_WIN : SND_LOSE);
+}
+
+static void back_to_town(void)
+{
+    audio_music(MUS_TOWN);
+    go(S_WORLD);
+}
+
 static double now_s(void)
 {
     struct timespec t;
@@ -89,8 +113,9 @@ static void intro_draw(void)
     text_center(24, g->title, C_YELLOW, 2);
     text(24, 56, g->howto, C_WHITE, 1);
     snprintf(level, sizeof(level), "LEFT / RIGHT: DIFFICULTY  %s", levels[difficulty]);
-    text_center(144, level, C_YELLOW, 1);
-    text(24, 160, "CONTROLS: ARROWS/WASD, Z/SPACE = ACTION", C_LGREY, 1);
+    text_center(140, level, C_YELLOW, 1);
+    if (g->level_info[difficulty]) text_center(152, g->level_info[difficulty], C_CYAN, 1);
+    text(24, 168, "CONTROLS: ARROWS/WASD, Z/SPACE = ACTION", C_LGREY, 1);
     if ((g_tick / 25) % 2) text_center(190, "ENTER: PLAY", C_GREEN, 2);
     text_center(212, "X / ESC: BACK TO TOWN", C_LGREY, 1);
 }
@@ -127,29 +152,27 @@ static void update(void)
         if (r >= 0) { cur_game = r; go(S_INTRO); }
         break;
     case S_INTRO:
-        if (key_pressed(K_LEFT) && difficulty > EASY) difficulty--;
-        if (key_pressed(K_RIGHT) && difficulty < PRO) difficulty++;
+        if (key_pressed(K_LEFT) && difficulty > EASY) { difficulty--; audio_play(SND_SELECT); }
+        if (key_pressed(K_RIGHT) && difficulty < PRO) { difficulty++; audio_play(SND_SELECT); }
         if (key_pressed(K_B)) { world_return(cur_game, 0); go(S_WORLD); }
-        else if (confirm_pressed()) { games[cur_game]->start(); go(S_PLAY); }
+        else if (confirm_pressed()) start_game();
         break;
     case S_PLAY:
         if (key_pressed(K_B) && cur_game != 3) {  /* ESC quits a game (not mid-sprint mash) */
             snprintf(g_result, sizeof(g_result), "YOU LEFT THE GAME EARLY.");
-            last_outcome = 2;
-            state = S_RESULT;
+            show_result(2);
             break;
         }
         r = games[cur_game]->update();
-        if (r) { last_outcome = r; state = S_RESULT; }
+        if (r) show_result(r);
         break;
     case S_RESULT:
         if (key_pressed(K_START) || key_pressed(K_B)) {
             world_return(cur_game, last_outcome == 1);
-            go(S_WORLD);
+            back_to_town();
         } else if (key_pressed(K_A)) {
             if (last_outcome == 1) world_return(cur_game, 1);
-            games[cur_game]->start();
-            go(S_PLAY);
+            start_game();
         }
         break;
     }

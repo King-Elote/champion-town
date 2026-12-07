@@ -29,10 +29,22 @@ To try a game-code edit, quit the game, repeat the source copy and Make commands
 
 | Building | Minigame | How to win |
 |---|---|---|
-| Kickoff Stadium (green roof) | Penalty shootout: shoot, then defend the next kick | Lead after 5 paired rounds or sudden death |
-| Hoops Gym (orange roof) | Free shooting: pick angle, time the power meter. Over the backboard is out | Make 5 of 10 |
-| Racket Club (blue roof) | Tap Z or Space to return. Wide shots lose the point | First to 5 points |
-| Sprint Arena (red roof) | 100 m dash: alternate LEFT/RIGHT as fast as you can | Finish 1st |
+| Kickoff Stadium (green roof) | Penalty shootout. Shoot only after the referee's whistle, before the shot clock runs out. On defence, dive LEFT/RIGHT (or jump UP) as the shooter kicks | Lead after 5 paired rounds or sudden death |
+| Hoops Gym (orange roof) | Free shooting: pick angle, time the power meter. Over the backboard is out | Make 4/5/6/7 of 10 (by difficulty) |
+| Racket Club (blue roof) | LEFT/RIGHT to move, UP to run to the net, DOWN to back off. Tap Z or Space to return. Hit before the bounce for a volley; harder pros lob net rushers | First to 5 points |
+| Sprint Arena (red roof) | 100 m dash: alternate LEFT/RIGHT as fast as you can. False starts cost time on Hard/Pro | Finish 1st |
+
+### Difficulty
+
+Each level changes how the game plays, not just a speed number. The intro
+screen shows a one-line summary of the selected level.
+
+| | Easy | Medium | Hard | Pro |
+|---|---|---|---|---|
+| Penalties | slow aim, no shot clock, early presses ignored, shooter's target shown | 8 s shot clock, early shot = retake, target shown at the kick | 5 s clock, early shot = kick lost, no target, keeper guesses better | 3.5 s clock, fastest shots, shooter switches sides if you dive early |
+| Hoops | need 4, close spots, full arc preview | need 5, mid range, short aim line | need 6, long shots, faster meter | need 7, deep shots, no guide |
+| Tennis | big racket, long swing window, slow pro, no lobs | pro sometimes aims away, occasional lobs | small racket, fast pro, aims away often | tiny timing window, pro always aims away and lobs net rushers |
+| Sprint | rivals need ~6.5 taps/s to beat | ~7.5 taps/s | ~9 taps/s, false starts freeze you | ~10 taps/s, harsh stumbles |
 
 ## Hall of Fame
 
@@ -104,9 +116,12 @@ serial console. The USB keyboard path has not been exercised yet because no
 keyboard was attached to the board during testing.
 
 ### Sound
-Both rendering modes use the same 12 kHz mixer. It plays a looping theme,
-penalty kicks and crowd reactions, racket hits, a net swish, and a sprint
-start tone. Linux uses the default ALSA output. Set CHAMPION_AUDIO to an
+Both rendering modes use the same 12 kHz mixer. Each place has its own
+music loop (town, Hall of Fame, and one per sport) built from a small step
+sequencer with lead, bass and drums. Effects include a referee whistle and
+foul double blast, kicks, keeper dives and glove catches, posts, crowd cheers
+and groans, racket swings, hits and bounces, rim clangs and net swishes,
+countdown beeps and a starter's pistol, footsteps, and win/lose jingles. Linux uses the default ALSA output. Set CHAMPION_AUDIO to an
 ALSA PCM name to select a different device, or to off for silent play.
 With a bitstream known to contain the course Audio Core at 0xFF203040
 and its physical output connected, use CHAMPION_AUDIO=lab-fifo.

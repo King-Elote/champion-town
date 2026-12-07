@@ -112,9 +112,16 @@ int  engine_benchmark(int frames);
 #define ENGINE_DEFAULT_BASE 0xC4000000u
 
 /* ---- audio.c ---- */
-enum { SND_KICK, SND_CROWD, SND_RACKET, SND_NET, SND_START, NUM_SOUNDS };
+enum {
+    SND_KICK, SND_CROWD, SND_RACKET, SND_NET, SND_START,     /* START = starter's pistol */
+    SND_WHISTLE, SND_BEEP, SND_GO, SND_BOUNCE, SND_RIM, SND_GROAN, SND_CATCH,
+    SND_STEP, SND_SWING, SND_DIVE, SND_POINT, SND_WIN, SND_LOSE, SND_SELECT,
+    SND_POST, SND_FOUL, NUM_SOUNDS
+};
+enum { MUS_NONE, MUS_TOWN, MUS_HALL, MUS_SOCCER, MUS_HOOPS, MUS_TENNIS, MUS_DASH, NUM_MUSIC };
 void audio_start(void);
 void audio_hall_theme(int enabled);
+void audio_music(int theme);
 void audio_play(int sound);
 void audio_stop(void);
 int audio_preview(void);
@@ -126,6 +133,7 @@ typedef struct {
     void (*start)(void);
     int  (*update)(void);          /* 0 = running, 1 = won, 2 = lost */
     void (*draw)(void);
+    const char *level_info[4];     /* one line per difficulty for the intro */
 } Minigame;
 
 extern const Minigame GAME_SOCCER, GAME_HOOPS, GAME_TENNIS, GAME_DASH;

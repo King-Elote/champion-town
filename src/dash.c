@@ -8,8 +8,19 @@
 #define LANE_H 28
 #define PLAYER_LANE 2
 
+static const struct {
+    float cpu;          /* rivals' base top speed, m/s */
+    float stumble;      /* speed kept after pressing the same key twice */
+    int false_start;    /* pressing before GO: 0 ignored, else frames frozen */
+} LV[4] = {
+    /* EASY   */ { 5.4f, 0.85f, 0 },
+    /* MEDIUM */ { 6.7f, 0.75f, 0 },
+    /* HARD   */ { 7.8f, 0.65f, 40 },
+    /* PRO    */ { 8.8f, 0.55f, 60 },
+};
+
 static float pos[RUNNERS], spd[RUNNERS], top[RUNNERS], finish_t[RUNNERS];
-static int last_key, count, race_t, done_t, stumble;
+static int last_key, count, race_t, done_t, stumble, frozen, false_flash;
 static const Outfit looks[RUNNERS] = {
     { RGB(0, 5, 0), RGB(0, 3, 0), RGB(0, 2, 0), RGB(0, 0, 0), RGB(5, 3, 1), C_BLACK },
     { RGB(7, 0, 0), RGB(5, 0, 0), RGB(3, 0, 0), RGB(6, 5, 1), RGB(7, 6, 3), C_BLACK },
@@ -22,11 +33,11 @@ static void dash_start(void)
     int i;
     for (i = 0; i < RUNNERS; i++) {
         pos[i] = 0; spd[i] = 0; finish_t[i] = 0;
-        top[i] = 6.4f + difficulty * 0.8f + i * 0.35f + rnd(0, 30) / 100.0f;   /* m/s */
+        top[i] = LV[difficulty].cpu + i * 0.3f + rnd(0, 30) / 100.0f;   /* m/s */
     }
     last_key = -1;
     count = 180;
-    race_t = 0; done_t = 0; stumble = 0;
+    race_t = 0; done_t = 0; stumble = 0; frozen = 0; false_flash = 0;
 }
 
 static int place_of(int r)
@@ -41,16 +52,25 @@ static int dash_update(void)
 {
     int i;
     if (count > 0) {
-        if (--count == 0) audio_play(SND_START);
+        if (count == 180 || count == 120 || count == 60) audio_play(SND_BEEP);
+        if (LV[difficulty].false_start && !frozen && count < 150 &&
+            (key_pressed(K_LEFT) || key_pressed(K_RIGHT))) {
+            frozen = LV[difficulty].false_start;   /* stuck in the blocks after the gun */
+            false_flash = 90;
+            audio_play(SND_FOUL);
+        }
+        if (--count == 0) { audio_play(SND_START); audio_play(SND_GO); }
         return 0;
     }
     race_t++;
+    if (false_flash) false_flash--;
     /* player input */
-    if (finish_t[PLAYER_LANE] == 0) {
+    if (frozen) frozen--;
+    else if (finish_t[PLAYER_LANE] == 0) {
         int k = key_pressed(K_LEFT) ? 0 : key_pressed(K_RIGHT) ? 1 : -1;
         if (k >= 0) {
-            if (k != last_key) spd[PLAYER_LANE] += 1.0f;
-            else { spd[PLAYER_LANE] *= 0.75f; stumble = 20; }
+            if (k != last_key) { spd[PLAYER_LANE] += 1.0f; audio_play(SND_STEP); }
+            else { spd[PLAYER_LANE] *= LV[difficulty].stumble; stumble = 20; audio_play(SND_BOUNCE); }
             last_key = k;
         }
         if (spd[PLAYER_LANE] > 12) spd[PLAYER_LANE] = 12;
@@ -63,7 +83,10 @@ static int dash_update(void)
         }
         if (finish_t[i] == 0) {
             pos[i] += spd[i] / TICK_HZ;
-            if (pos[i] >= 100) finish_t[i] = race_t / (float)TICK_HZ;
+            if (pos[i] >= 100) {
+                finish_t[i] = race_t / (float)TICK_HZ;
+                if (i == PLAYER_LANE) audio_play(place_of(i) == 1 ? SND_CROWD : SND_GROAN);
+            }
         } else {
             spd[i] *= 0.95f;
             pos[i] += spd[i] / TICK_HZ;
@@ -150,6 +173,7 @@ static void dash_draw(void)
         text_center(150, "GO!", C_GREEN, 5);
     }
     if (stumble) text_center(30, "STUMBLE! ALTERNATE KEYS!", C_RED, 1);
+    if (false_flash) text_center(40, "FALSE START! WAIT FOR GO", C_RED, 1);
     if (finish_t[PLAYER_LANE] > 0) {
         int p = place_of(PLAYER_LANE);
         static const char *const nth[] = { "", "1ST PLACE!", "2ND PLACE", "3RD PLACE", "4TH PLACE" };
@@ -162,7 +186,12 @@ const Minigame GAME_DASH = {
     "WHEN THE COUNTDOWN ENDS, PRESS LEFT AND\n"
     "RIGHT ONE AFTER THE OTHER, AS FAST AS\n"
     "YOU CAN. PRESSING THE SAME KEY TWICE\n"
-    "MAKES YOU STUMBLE AND SLOW DOWN.\n\n"
-    "FINISH IN FIRST PLACE TO WIN.",
-    dash_start, dash_update, dash_draw
+    "MAKES YOU STUMBLE AND SLOW DOWN.\n"
+    "ON HARD AND PRO, MOVING BEFORE GO IS A\n"
+    "FALSE START. FINISH FIRST TO WIN.",
+    dash_start, dash_update, dash_draw,
+    { "SLOW RIVALS, SOFT STUMBLES",
+      "RIVALS RUN A SOLID PACE",
+      "FAST RIVALS, FALSE STARTS COST YOU",
+      "ELITE RIVALS, HARSH STUMBLES" }
 };
