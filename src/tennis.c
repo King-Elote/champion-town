@@ -261,8 +261,9 @@ static int ball_height(void)
  * path) draws the same layers in the same order. */
 enum { OBJ_PRO = 1, OBJ_YOU, OBJ_SWING, OBJ_SHADOW, OBJ_BALL3, OBJ_BALL4, OBJ_REACH = 10 /* + level */ };
 
-static void tennis_draw_bg(int v)
+static void tennis_draw_bg(int v, int camx)
 {
+    (void)camx;
     int i;
     (void)v;
     rect(0, 0, SCR_W, SCR_H, RGB(1, 3, 1));
@@ -347,7 +348,7 @@ static void tennis_draw(void)
 {
     SceneObj o[SCENE_MAX_OBJS];
     int n = tennis_objects(o, SCENE_MAX_OBJS), i;
-    tennis_draw_bg(0);
+    tennis_draw_bg(0, 0);
     for (i = 0; i < n; i++) tennis_draw_obj(o[i].kind, o[i].x, o[i].y);
     tennis_draw_overlay();
 }

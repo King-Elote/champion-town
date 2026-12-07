@@ -147,8 +147,9 @@ enum { OBJ_SHOOTER = 1, OBJ_DOT, OBJ_BALL, OBJ_METER, OBJ_BAR = 10 /* + colour 0
        OBJ_BAR_LOW = 20 /* + height 1..15 */ };
 static const uint8_t BAR_C[3] = { C_GREEN, C_YELLOW, C_RED };
 
-static void hoops_draw_bg(int v)
+static void hoops_draw_bg(int v, int camx)
 {
+    (void)camx;
     int i;
     (void)v;
     /* back wall and crowd banner */
@@ -258,7 +259,7 @@ static void hoops_draw(void)
 {
     SceneObj o[SCENE_MAX_OBJS];
     int n = hoops_objects(o, SCENE_MAX_OBJS), i;
-    hoops_draw_bg(0);
+    hoops_draw_bg(0, 0);
     for (i = 0; i < n; i++) hoops_draw_obj(o[i].kind, o[i].x, o[i].y);
     hoops_draw_overlay();
 }

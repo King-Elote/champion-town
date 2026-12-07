@@ -110,19 +110,37 @@ static int dash_update(void)
     return 0;
 }
 
-static void dash_draw(void)
+/* ------------------------------------------------------------------ drawing
+ * Three layers, like soccer.c: the track, stands and crowd are a scrolling
+ * FPGA tile background (the crowd repeats every 160 px of track and
+ * scrolls with it; 3 variants: still and two cheering phases); the runners,
+ * the arrow over you and the HUD numbers and speed bar are FPGA sprites; the
+ * countdown and messages are the overlay. dash_draw() (the ARM path) draws
+ * the same layers in the same order. */
+#define CROWD_P 160
+#define CROWD_N 28
+enum { OBJ_RUNNER = 1 /* + lane * 2 + frame */, OBJ_ARROW = 9, OBJ_BAR_BG, OBJ_BAR_Y, OBJ_BAR_G, OBJ_BAR_MASK,
+       OBJ_GLYPH = 32 /* + character */ };
+
+static int dash_camera(void) { return (int)(pos[PLAYER_LANE] * PX_PER_M) - 90; }
+
+static int floor_div(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
+static void dash_draw_bg(int v, int cam)
 {
-    int i, m, cam = (int)(pos[PLAYER_LANE] * PX_PER_M) - 90;
+    int i, k, m;
     char buf[48];
-    /* sky, stands and crowd */
+    /* sky, HUD bar, stands and crowd */
     rect(0, 0, SCR_W, 40, RGB(3, 5, 3));
+    rect(0, 0, SCR_W, 18, RGB(0, 0, 1));
     rect(0, 40, SCR_W, 60, RGB(2, 2, 2));
-    for (i = 0; i < 60; i++) {
-        static const uint8_t cc[] = { C_RED, C_WHITE, C_YELLOW, C_CYAN, C_PINK, C_ORANGE };
-        int x = ((i * 23 - cam / 3) % 340 + 340) % 340 - 10;
-        int hop = (count == 0 && ((i + g_tick / 5) & 3) == 0) ? 2 : 0;
-        circle_fill(x, 50 + (i % 4) * 12 - hop, 3, cc[i % 6]);
-    }
+    for (k = floor_div(cam - 10, CROWD_P); k * CROWD_P - cam < SCR_W + 10; k++)
+        for (i = 0; i < CROWD_N; i++) {
+            static const uint8_t cc[] = { C_RED, C_WHITE, C_YELLOW, C_CYAN, C_PINK, C_ORANGE };
+            int x = k * CROWD_P + (i * 23) % CROWD_P - cam;
+            int hop = (v && ((i + v - 1) & 1) == 0) ? 2 : 0;
+            circle_fill(x, 50 + (i % 4) * 12 - hop, 3, cc[i % 6]);
+        }
     rect(0, 100, SCR_W, 16, RGB(1, 3, 0));
     /* lanes */
     rect(0, LANE_TOP, SCR_W, LANE_H * RUNNERS, RGB(5, 1, 0));
@@ -144,27 +162,69 @@ static void dash_draw(void)
             text_shadow(x - 6, 104, buf, C_WHITE, 1);
         }
     }
+}
+
+static int dash_bg_variant(void) { return count == 0 ? 1 + (int)((g_tick / 5) & 1) : 0; }
+
+static void dash_draw_obj(int kind, int x, int y)
+{
+    if (kind >= OBJ_RUNNER && kind < OBJ_RUNNER + 2 * RUNNERS) {
+        int lane = (kind - OBJ_RUNNER) / 2;
+        draw_person(x, y, DIR_RIGHT, (kind - OBJ_RUNNER) & 1, 2, &looks[lane]);
+    } else if (kind == OBJ_ARROW) {
+        rect(x - 3, y - 2, 7, 2, C_YELLOW);
+        rect(x - 1, y, 3, 2, C_YELLOW);
+    } else if (kind == OBJ_BAR_BG) rect(x, y, 84, 8, C_DGREY);
+    else if (kind == OBJ_BAR_Y) rect(x, y, 16, 8, C_YELLOW);
+    else if (kind == OBJ_BAR_G) rect(x, y, 16, 8, C_GREEN);
+    else if (kind == OBJ_BAR_MASK) rect(x, y, 16, 8, RGB(0, 0, 1));
+    else if (kind > OBJ_GLYPH && kind < OBJ_GLYPH + 96) {
+        char s[2] = { (char)(kind - OBJ_GLYPH), 0 };
+        text(x, y, s, C_WHITE, 1);
+    }
+}
+
+#define ADD(k, ax, ay) do { if (n < max) { o[n].kind = (k); o[n].x = (ax); o[n].y = (ay); n++; } } while (0)
+
+static int add_text(SceneObj *o, int n, int max, int x, int y, const char *s)
+{
+    for (; *s; s++, x += 6)
+        if (*s != ' ') ADD(OBJ_GLYPH + (unsigned char)*s, x, y);
+    return n;
+}
+
+static int dash_objects(SceneObj *o, int max)
+{
+    int i, n = 0, cam = dash_camera();
+    char buf[48];
     /* runners */
     for (i = 0; i < RUNNERS; i++) {
         int x = (int)(pos[i] * PX_PER_M) - cam - 12;
         int y = LANE_TOP + i * LANE_H - 8;
         int frame = (count == 0 && spd[i] > 0.5f) ? 1 + ((int)(pos[i] * 1.6f) & 1) : 0;
         if (x < -30 || x > SCR_W + 10) continue;
-        draw_person(x, y, DIR_RIGHT, frame == 2 ? 0 : frame, 2, &looks[i]);
-        if (i == PLAYER_LANE) {
-            int ax = x + 12, ay = y - 6;
-            rect(ax - 3, ay - 2, 7, 2, C_YELLOW);
-            rect(ax - 1, ay, 3, 2, C_YELLOW);
+        ADD(OBJ_RUNNER + i * 2 + (frame == 2 ? 0 : frame), x, y);
+        if (i == PLAYER_LANE) ADD(OBJ_ARROW, x + 12, y - 6);
+    }
+    /* HUD numbers and the speed bar */
+    snprintf(buf, sizeof(buf), "%.1f M", pos[PLAYER_LANE] > 100 ? 100.0f : pos[PLAYER_LANE]);
+    n = add_text(o, n, max, 6, 6, buf);
+    snprintf(buf, sizeof(buf), "TIME %.2f", race_t / (float)TICK_HZ);
+    n = add_text(o, n, max, 120, 6, buf);
+    ADD(OBJ_BAR_BG, 230, 5);
+    {   /* rect(230, 5, w, 8) as 16-wide blocks; a short bar is trimmed by a HUD-coloured mask */
+        int w = (int)(spd[PLAYER_LANE] * 7), kind = spd[PLAYER_LANE] > 9 ? OBJ_BAR_G : OBJ_BAR_Y;
+        if (w > 0) {
+            for (i = 16; i <= w; i += 16) ADD(kind, 230 + i - 16, 5);
+            if (w % 16) ADD(kind, 230 + w - 16, 5);
+            if (w < 16) ADD(OBJ_BAR_MASK, 214, 5);
         }
     }
-    /* HUD */
-    rect(0, 0, SCR_W, 18, RGB(0, 0, 1));
-    snprintf(buf, sizeof(buf), "%.1f M", pos[PLAYER_LANE] > 100 ? 100.0f : pos[PLAYER_LANE]);
-    text(6, 6, buf, C_WHITE, 1);
-    snprintf(buf, sizeof(buf), "TIME %.2f", race_t / (float)TICK_HZ);
-    text(120, 6, buf, C_WHITE, 1);
-    rect(230, 5, 84, 8, C_DGREY);
-    rect(230, 5, (int)(spd[PLAYER_LANE] * 7), 8, spd[PLAYER_LANE] > 9 ? C_GREEN : C_YELLOW);
+    return n;
+}
+
+static void dash_draw_overlay(void)
+{
     if (count > 0) {
         const char *c = count > 120 ? "3" : count > 60 ? "2" : "1";
         text_center(150, c, C_YELLOW, 5);
@@ -181,6 +241,33 @@ static void dash_draw(void)
     }
 }
 
+static unsigned dash_overlay_key(void)
+{
+    unsigned k = 2166136261u;
+#define MIX(v) (k = (k ^ (unsigned)(v)) * 16777619u)
+    MIX(count > 120 ? 3 : count > 60 ? 2 : count > 0 ? 1 : 0); MIX(count > 150);
+    MIX(count == 0 && race_t < 40); MIX(stumble != 0); MIX(false_flash != 0);
+    MIX(finish_t[PLAYER_LANE] > 0 ? place_of(PLAYER_LANE) : 0);
+#undef MIX
+    return k;
+}
+
+static void dash_draw(void)
+{
+    SceneObj o[SCENE_MAX_OBJS];
+    int n = dash_objects(o, SCENE_MAX_OBJS), i;
+    dash_draw_bg(dash_bg_variant(), dash_camera());
+    for (i = 0; i < n; i++) dash_draw_obj(o[i].kind, o[i].x, o[i].y);
+    dash_draw_overlay();
+}
+
+/* The camera runs from -90 (start) to about 3,040 px (a few metres past the
+ * finish line): world tile columns -8 .. 216. */
+static const Scene DASH_SCENE = {
+    3, dash_draw_bg, dash_bg_variant, dash_objects, dash_draw_obj,
+    dash_draw_overlay, dash_overlay_key, dash_camera, -8, 216
+};
+
 const Minigame GAME_DASH = {
     "100 METER DASH",
     "WHEN THE COUNTDOWN ENDS, PRESS LEFT AND\n"
@@ -193,5 +280,6 @@ const Minigame GAME_DASH = {
     { "SLOW RIVALS, SOFT STUMBLES",
       "RIVALS RUN A SOLID PACE",
       "FAST RIVALS, FALSE STARTS COST YOU",
-      "ELITE RIVALS, HARSH STUMBLES" }
+      "ELITE RIVALS, HARSH STUMBLES" },
+    &DASH_SCENE
 };

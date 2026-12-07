@@ -144,12 +144,14 @@ int audio_preview(void);
 typedef struct { int kind, x, y; } SceneObj;
 typedef struct Scene {
     int      variants;                          /* number of background variants */
-    void     (*draw_bg)(int variant);           /* full-screen static background */
+    void     (*draw_bg)(int variant, int camx); /* full-screen background seen from camx */
     int      (*bg_variant)(void);               /* variant showing now */
     int      (*objects)(SceneObj *o, int max);  /* moving objects, back to front */
     void     (*draw_obj)(int kind, int x, int y); /* draw one object at its anchor */
     void     (*draw_overlay)(void);             /* text/HUD on top */
     unsigned (*overlay_key)(void);              /* changes when the overlay changes */
+    int      (*camera)(void);                   /* NULL: fixed screen; else scroll x in pixels */
+    int      col_min, col_max;                  /* scrolling: world tile columns that exist */
 } Scene;
 
 typedef struct {

@@ -8,6 +8,7 @@
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -249,8 +250,9 @@ void engine_frame_world(void)
 
 /* ------------------------------------------------- minigame scenes */
 /* A minigame with a Scene (see game.h) is drawn by the engine too:
- *   background variants -> tiles + one 20x15 map per variant; switching
- *                          variant rewrites 75 map words
+ *   background variants -> tiles + 15 map entries per world column and
+ *                          variant; columns are streamed into the 64-wide map
+ *                          as they scroll into view (or the variant changes)
  *   objects             -> each object kind is drawn once at a known anchor,
  *                          cut into 16x16 sprite patterns (empty ones
  *                          skipped) and cached; per frame the ARM only
@@ -318,33 +320,40 @@ static KindCache *sc_find(int kind)
     return NULL;
 }
 
-/* Upload the background tiles for every variant of a scene. */
+/* Upload the background tiles for every variant of a scene. A scrolling
+ * scene (camera != NULL) is a world cols_min..cols_max tile columns wide;
+ * it is cut one screen (20 columns) at a time. */
+static int sc_cols0, sc_ncols, sc_owner[64];
+
 static int sc_build(const Scene *sc)
 {
-    int ntiles = 0, v, tx, ty, r, i;
+    int ntiles = 0, v, tx, ty, r, i, c0;
     uint8_t cell[256];
+    sc_cols0 = sc->camera ? sc->col_min : 0;
+    sc_ncols = sc->camera ? sc->col_max - sc->col_min + 1 : 20;
     free(sc_maps);
-    sc_maps = calloc((size_t)sc->variants, 15 * 20);
+    sc_maps = calloc((size_t)sc->variants * (size_t)sc_ncols, 15);
     if (!sc_maps) return -1;
     memset(m_tiles, 0, sizeof(m_tiles));
     memset(m_map, 0, sizeof(m_map));
-    for (v = 0; v < sc->variants; v++) {
-        sc->draw_bg(v);
-        for (ty = 0; ty < 15; ty++)
-            for (tx = 0; tx < 20; tx++) {
-                int idx;
-                for (r = 0; r < 16; r++) memcpy(cell + r * 16, &fb[ty * 16 + r][tx * 16], 16);
-                idx = find_or_add(m_tiles, &ntiles, cell);
-                if (idx < 0) {
-                    fprintf(stderr, "engine: minigame background needs more than 256 tiles\r\n");
-                    return -1;
+    for (v = 0; v < sc->variants; v++)
+        for (c0 = 0; c0 < sc_ncols; c0 += 20) {
+            sc->draw_bg(v, (sc_cols0 + c0) * 16);
+            for (tx = 0; tx < 20 && c0 + tx < sc_ncols; tx++)
+                for (ty = 0; ty < 15; ty++) {
+                    int idx;
+                    for (r = 0; r < 16; r++) memcpy(cell + r * 16, &fb[ty * 16 + r][tx * 16], 16);
+                    idx = find_or_add(m_tiles, &ntiles, cell);
+                    if (idx < 0) {
+                        fprintf(stderr, "engine: minigame background needs more than 256 tiles\r\n");
+                        return -1;
+                    }
+                    sc_maps[((size_t)v * sc_ncols + c0 + tx) * 15 + ty] = (uint8_t)idx;
                 }
-                sc_maps[(v * 15 + ty) * 20 + tx] = (uint8_t)idx;
-            }
-    }
+        }
     upload_bytes(OFF_TILES, &m_tiles[0][0], ntiles * 256);
     upload_bytes(OFF_MAP, m_map, sizeof(m_map));
-    for (i = 0; i < 64; i++) { W(OFF_ATTR + i * 4) = 0; m_attr[i] = 0; }
+    for (i = 0; i < 64; i++) { W(OFF_ATTR + i * 4) = 0; m_attr[i] = 0; sc_owner[i] = INT32_MIN; }
     sprites_used = 0;
     sc_npat = sc_nkinds = 0;
     sc_variant = -1;
@@ -353,29 +362,43 @@ static int sc_build(const Scene *sc)
     overlay_key = 0xFFFFFFFFu;
     REG(R_SX) = m_sx = 0;
     REG(R_SY) = m_sy = 0;
-    fprintf(stderr, "engine: minigame on FPGA, %d background variants in %d unique tiles\r\n",
-            sc->variants, ntiles);
+    fprintf(stderr, "engine: minigame on FPGA, %d background variant(s) x %d columns in %d unique tiles\r\n",
+            sc->variants, sc_ncols, ntiles);
     return 0;
 }
 
 int engine_frame_scene(const Scene *sc)
 {
     SceneObj o[SCENE_MAX_OBJS];
-    int n, i, j, ns = 0, v;
-    unsigned k;
+    int n, i, j, ns = 0, v, cam, c, c_first, c_last;
+    unsigned k, dirty = 0;
 
     if (!sc) return -1;
     if (sc != sc_cur && sc_build(sc)) { sc_cur = NULL; return -1; }
 
     v = sc->bg_variant();
-    if (v != sc_variant) {                  /* switch background: rewrite the visible map */
-        int ty, tx;
-        for (ty = 0; ty < 15; ty++)
-            for (tx = 0; tx < 20; tx++) m_map[ty * 64 + tx] = sc_maps[(v * 15 + ty) * 20 + tx];
-        for (ty = 0; ty < 15; ty++)
-            for (tx = 0; tx < 20; tx += 4) W(OFF_MAP + ty * 64 + tx) = *(uint32_t *)&m_map[ty * 64 + tx];
+    cam = sc->camera ? sc->camera() : 0;
+    c_first = cam >> 4;                     /* arithmetic shift: floor(cam / 16) */
+    c_last = (cam + SCR_W - 1) >> 4;
+    if (c_first < sc_cols0 || c_last >= sc_cols0 + sc_ncols) return -1;   /* outside the world */
+    if (v != sc_variant) {                  /* new background variant: every column is stale */
+        for (i = 0; i < 64; i++) sc_owner[i] = INT32_MIN;
         sc_variant = v;
     }
+    for (c = c_first; c <= c_last; c++) {   /* stream in the columns that came into view */
+        int mc = c & 63, ty;
+        if (sc_owner[mc] == c) continue;
+        for (ty = 0; ty < 15; ty++)
+            m_map[ty * 64 + mc] = sc_maps[((size_t)v * sc_ncols + (c - sc_cols0)) * 15 + ty];
+        sc_owner[mc] = c;
+        dirty |= 1u << (mc >> 2);
+    }
+    for (i = 0; i < 16; i++)
+        if (dirty & (1u << i)) {
+            int ty;
+            for (ty = 0; ty < 15; ty++) W(OFF_MAP + ty * 64 + i * 4) = *(uint32_t *)&m_map[ty * 64 + i * 4];
+        }
+    if ((uint32_t)(cam & 1023) != m_sx) REG(R_SX) = m_sx = (uint32_t)(cam & 1023);
 
     n = sc->objects(o, SCENE_MAX_OBJS);
     for (i = 0; i < n; i++)                 /* make sure every kind has patterns */
@@ -560,6 +583,14 @@ static int tennis_keys(int f)
            : (f / 200) % 3 == 1 ? K_UP : (f / 200) % 3 == 2 ? K_DOWN : -1;
 }
 
+static int dash_keys(int f)
+{
+    int press = f / 3;                      /* a press every 3rd frame, alternating... */
+    if (f % 3) return -1;
+    if (press % 29 == 0) return K_LEFT;     /* ...with a repeated key now and then: a stumble */
+    return (press & 1) ? K_LEFT : K_RIGHT;
+}
+
 static const struct {
     const char *name, *layers;
     const Minigame *game;
@@ -568,6 +599,7 @@ static const struct {
     { "soccer", "pitch = tiles; players, ball, aim = sprites; scoreboard = overlay", &GAME_SOCCER, soccer_keys },
     { "hoops",  "gym = tiles; shooter, ball, aim dots, power meter = sprites; score = overlay", &GAME_HOOPS, hoops_keys },
     { "tennis", "court = tiles; players, swing, ball, shadow = sprites; score = overlay", &GAME_TENNIS, tennis_keys },
+    { "dash",   "scrolling track = streamed tiles; runners, HUD digits, speed bar = sprites; countdown = overlay", &GAME_DASH, dash_keys },
 };
 #define NUM_SCENE_GAMES ((int)(sizeof(scene_games) / sizeof(scene_games[0])))
 #define SCENE_CHECK 1000

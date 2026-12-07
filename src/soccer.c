@@ -279,8 +279,9 @@ enum {
     OBJ_RING = 94,
 };
 
-static void soccer_draw_bg(int v)
+static void soccer_draw_bg(int v, int camx)
 {
+    (void)camx;
     int i, j;
     int cheer = v % 3, postflash = v / 3;
     /* stands */
@@ -485,7 +486,7 @@ static void soccer_draw(void)
 {
     SceneObj o[SCENE_MAX_OBJS];
     int n = soccer_objects(o, SCENE_MAX_OBJS), i;
-    soccer_draw_bg(soccer_bg_variant());
+    soccer_draw_bg(soccer_bg_variant(), 0);
     for (i = 0; i < n; i++) soccer_draw_obj(o[i].kind, o[i].x, o[i].y);
     soccer_draw_overlay();
 }

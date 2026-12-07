@@ -18,7 +18,7 @@ Collect all four trophies to fill the Hall of Champions.
   Tiles, sprite patterns and the map are uploaded once at startup (setup,
   outside the timer). HUD and dialog text are an overlay re-sent only when
   they change.
-* **Minigames on the FPGA too** (penalty shootout, hoops and tennis): the same engine,
+* **All four minigames on the FPGA too**: the same engine,
   same bitstream. When the game starts, the ARM draws the static pitch, stands
   and goal once (6 variants: cheering stands and the flashing post), cuts them
   into tiles and uploads them with one 20x15 map per variant. The referee,
@@ -29,9 +29,13 @@ Collect all four trophies to fill the Hall of Champions.
   changes. `soccer.c` draws the CPU frame from exactly the same three layers, so
   both versions make the same picture. Hoops (gym = tiles; shooter, ball, aim
   dots and the power meter = sprites) and tennis (court = tiles; players, swing,
-  ball and shadow = sprites) work the same way. The 100 m dash is still drawn by
-  the ARM into the frame buffer, because its crowd scrolls at a different speed
-  from the track and the engine has one scroll register per frame.
+  ball and shadow = sprites) work the same way. The 100 m dash scrolls: its
+  3,600 px track is cut into 225 tile columns (154 unique tiles), and the ARM
+  streams each column into the engine's 64-column map as it comes into view
+  (15 map words) while the scroll register follows the camera. Its runners,
+  HUD digits and speed bar are sprites. The engine has one scroll register
+  per frame, so the crowd now scrolls with the track (it used to scroll at a
+  third of the speed) and repeats every 160 px.
 
 Both versions run on the same hot-swapped FPGA image, so the comparison is
 fair. The metric is **ARM time per frame** (and the frame rate it allows).

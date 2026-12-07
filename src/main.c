@@ -318,7 +318,7 @@ int main(int argc, char **argv)
             input_keyboards());
     fprintf(stderr, "Renderer: %s\r\n", !use_engine ? "original DE10-Nano Computer pixel buffer (no custom FPGA engine)"
             : cpu_renderer ? "FPGA engine image, ARM draws every frame (--engine-cpu comparison mode)"
-            : "FPGA engine: town, soccer, hoops and tennis drawn by FPGA tiles+sprites; the dash is drawn by ARM into the FPGA frame buffer");
+            : "FPGA engine: town and all four minigames drawn by FPGA tiles+sprites (title, intro and result screens drawn by ARM)");
 
     if (argc == 3 && !strcmp(argv[1], "--bench")) {
         int r = run_benchmark(atoi(argv[2]) > 0 ? atoi(argv[2]) : 300);
