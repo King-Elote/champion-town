@@ -40,6 +40,16 @@ tile/sprite upload, and the vsync wait. The CPU version renders into normal
 cached memory, which is its fastest layout. Only the final copy goes to the
 FPGA's uncached bridge window, because the hardware needs the frame there.
 
+**Results (board, median of 5).** CPU-only needs 4.89 to 4.92 ms of ARM time
+per frame. The FPGA version needs 0.150 ms. That is a **32.7x** speedup at 1, 2 and
+4 people. In the CPU-only version, 4.3 ms of the 4.9 ms goes to copying the
+76.8 KB frame through the HPS-to-FPGA bridge, and the software render takes
+only 0.57 to 0.60 ms. The FPGA version wins because it avoids both: it sends 6
+words per frame instead of 19,200. The FPGA's worst line takes 792 of the
+3,200 clocks it has, so the hardware has about 4x headroom. More people add
+CPU render time (0.565 to 0.602 ms) but no FPGA time, because sprites cost the
+hardware nothing extra per frame.
+
 **Live metric.** While playing, the top of the town screen (or the bottom of a
 minigame) shows `FPGA 60 FPS  ARM 0.03 MS` or `ARM 60 FPS  ARM 9.80 MS`: frames shown in the last
 second and the ARM's average work per frame. The terminal prints the same
@@ -91,15 +101,21 @@ sudo apt install device-tree-compiler gcc make python3-gi gir1.2-gtk-3.0 alsa-ut
    ```bash
    ssh "$board" "cd '$demo/champion_town' && ./champion_town --engine-bench"
    ```
-   Expected shape (fill in your board's numbers):
+   Measured on our DE10-Nano (Dec 7, 2026, 600 frames per walk):
    ```
    Correctness, 1 person: CPU frame vs FPGA frame MATCH (24/24 frames identical); hardware sprite lines MATCH (24/24)
-   ...
+   Correctness, 2 people: CPU frame vs FPGA frame MATCH (24/24 frames identical); hardware sprite lines MATCH (24/24)
+   Correctness, 4 people: CPU frame vs FPGA frame MATCH (24/24 frames identical); hardware sprite lines MATCH (24/24)
+
    people       CPU ms/frame  (render+copy)    FPGA ms/frame    speedup  CPU FPS*
-   1                  x.xxxx  x.xxx+x.xxx             x.xxxx       xx.x      xxx
-   ...
+   1                  4.8923  0.565+4.327              0.1496     32.7x      204
+   2                  4.8969  0.578+4.319              0.1499     32.7x      204
+   4                  4.9166  0.602+4.315              0.1504     32.7x      203
+   FPGA worst line render: 792 of 3200 clocks available
    Result : MATCH
    ```
+   Your numbers should land within a few percent of these.
+
 7. Play both versions, one after the other, with the live counter on screen:
    ```bash
    bash play_from_vm.sh               # FPGA-accelerated
