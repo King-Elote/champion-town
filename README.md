@@ -18,7 +18,7 @@ Collect all four trophies to fill the Hall of Champions.
   Tiles, sprite patterns and the map are uploaded once at startup (setup,
   outside the timer). HUD and dialog text are an overlay re-sent only when
   they change.
-* **Minigames on the FPGA too** (penalty shootout so far): the same engine,
+* **Minigames on the FPGA too** (penalty shootout, hoops and tennis): the same engine,
   same bitstream. When the game starts, the ARM draws the static pitch, stands
   and goal once (6 variants: cheering stands and the flashing post), cuts them
   into tiles and uploads them with one 20x15 map per variant. The referee,
@@ -27,8 +27,11 @@ Collect all four trophies to fill the Hall of Champions.
   ARM writes only the sprite words (about 20), plus 75 map words when the
   background variant changes and the overlay when the scoreboard or text
   changes. `soccer.c` draws the CPU frame from exactly the same three layers, so
-  both versions make the same picture. Hoops, tennis and the dash are still drawn
-  by the ARM into the frame buffer.
+  both versions make the same picture. Hoops (gym = tiles; shooter, ball, aim
+  dots and the power meter = sprites) and tennis (court = tiles; players, swing,
+  ball and shadow = sprites) work the same way. The 100 m dash is still drawn by
+  the ARM into the frame buffer, because its crowd scrolls at a different speed
+  from the track and the engine has one scroll register per frame.
 
 Both versions run on the same hot-swapped FPGA image, so the comparison is
 fair. The metric is **ARM time per frame** (and the frame rate it allows).
@@ -41,10 +44,11 @@ the driver gave the engine. The engine's RAMs are write-only, so this is how
 we can read the picture back. On the board it also reads the engine's own
 `SPR_DRAWN` counter, which counts the sprite lines the hardware really drew,
 and checks it against the model. It prints `MATCH` or `MISMATCH`. It then does
-the same for the penalty shootout: a scripted game (the same key presses every
-run, covering aiming, the shot clock running out, early fouls, dives, saves and
-the cheering stands) is played for 2,000 frames on each difficulty, and every
-frame is compared. Its timing table follows the town table.
+the same for each FPGA minigame: a scripted game (the same key presses every
+run; for soccer this covers aiming, the shot clock running out, early fouls,
+dives, saves and the cheering stands) is played for 1,000 frames on each
+difficulty, and every frame is compared. A timing table per game follows the
+town table.
 
 **Measuring.** The same `clock_gettime(CLOCK_MONOTONIC)` timer is used for both
 versions, built with `-O2`. Each version runs 5 times and the median is
@@ -64,6 +68,14 @@ words per frame instead of 19,200. The FPGA's worst line takes 792 of the
 3,200 clocks it has, so the hardware has about 4x headroom. More people add
 CPU render time (0.565 to 0.602 ms) but no FPGA time, because sprites cost the
 hardware nothing extra per frame.
+
+**Minigame results (board, penalty shootout, median of 5).** All 2,000 scripted
+frames on each of the 4 difficulties MATCH, and the hardware sprite-line counts
+MATCH (40/40 per difficulty). CPU-only needs 4.748 ms of ARM time per frame
+(0.435 ms render + 4.313 ms copy). The FPGA version needs 0.0179 ms. That is a
+**265x** speedup. The worst minigame line takes 322 of the 3,200 clocks
+available. (Measured before hoops and tennis were added, when the check ran
+2,000 frames per difficulty; it now runs 1,000 per game per difficulty.)
 
 **Live metric.** While playing, the top of the town screen (or the bottom of a
 minigame) shows `FPGA 60 FPS  ARM 0.03 MS` or `ARM 60 FPS  ARM 9.80 MS`: frames shown in the last

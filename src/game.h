@@ -140,7 +140,7 @@ int audio_preview(void);
  * a static background (FPGA tiles), moving objects that only translate
  * (FPGA sprites), and an overlay of text/HUD (FB overlay). The game's own
  * draw() must draw exactly these layers in this order. */
-#define SCENE_MAX_OBJS 24
+#define SCENE_MAX_OBJS 40
 typedef struct { int kind, x, y; } SceneObj;
 typedef struct Scene {
     int      variants;                          /* number of background variants */

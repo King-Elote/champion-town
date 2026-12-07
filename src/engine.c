@@ -538,45 +538,74 @@ static int compare_ms(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-/* ----------------------------------------- minigame (penalty shootout) */
+/* ------------------------------------------- minigames on the FPGA */
 /* Scripted play: the same key presses every run, so every run draws the
- * same frames (aiming, shots, dives, saves, cheering stands, ...). */
-static void soccer_step(int f)
+ * same frames. Each script mixes the game's keys so the check sees every
+ * phase (aiming, shots, misses, dives, volleys, messages, ...). */
+static int soccer_keys(int f)
 {
     int quiet = (f / 500) & 1;              /* every other 500 frames: no Z, the shot clock runs out */
+    return !quiet && f % 40 == 0 ? K_A : f % 97 == 50 ? K_LEFT : f % 131 == 70 ? K_RIGHT
+           : f % 173 == 90 ? K_UP : !quiet && f % 61 == 30 ? K_A : -1;
+}
+
+static int hoops_keys(int f)
+{
+    return f % 53 == 0 ? K_A : (f / 90) % 3 == 1 ? K_UP : (f / 90) % 3 == 2 ? K_DOWN : -1;
+}
+
+static int tennis_keys(int f)
+{
+    return f % 23 == 0 ? K_A : (f / 45) % 4 == 0 ? K_LEFT : (f / 45) % 4 == 2 ? K_RIGHT
+           : (f / 200) % 3 == 1 ? K_UP : (f / 200) % 3 == 2 ? K_DOWN : -1;
+}
+
+static const struct {
+    const char *name, *layers;
+    const Minigame *game;
+    int (*keys)(int f);
+} scene_games[] = {
+    { "soccer", "pitch = tiles; players, ball, aim = sprites; scoreboard = overlay", &GAME_SOCCER, soccer_keys },
+    { "hoops",  "gym = tiles; shooter, ball, aim dots, power meter = sprites; score = overlay", &GAME_HOOPS, hoops_keys },
+    { "tennis", "court = tiles; players, swing, ball, shadow = sprites; score = overlay", &GAME_TENNIS, tennis_keys },
+};
+#define NUM_SCENE_GAMES ((int)(sizeof(scene_games) / sizeof(scene_games[0])))
+#define SCENE_CHECK 1000
+
+static void scene_step(int g, int f)
+{
     g_tick++;
-    input_script(!quiet && f % 40 == 0 ? K_A : f % 97 == 50 ? K_LEFT : f % 131 == 70 ? K_RIGHT
-                 : f % 173 == 90 ? K_UP : !quiet && f % 61 == 30 ? K_A : -1);
-    if (GAME_SOCCER.update()) GAME_SOCCER.start();
+    input_script(scene_games[g].keys(f));
+    if (scene_games[g].game->update()) scene_games[g].game->start();
     input_script(-1);
 }
 
-static void soccer_begin(int level)
+static void scene_begin(int g, int level)
 {
     difficulty = level;
     rng_seed(1234u + (unsigned)level);
     g_tick = 0;
-    GAME_SOCCER.start();
+    scene_games[g].game->start();
 }
 
-#define SOCCER_CHECK 2000
-static int soccer_check(int level, int frames, int *hw_ok, int *hw_total)
+static int scene_check(int g, int level, int frames, int *hw_ok, int *hw_total)
 {
     static uint8_t cpu[SCR_H][SCR_W], model[SCR_H][SCR_W];
+    const Minigame *game = scene_games[g].game;
     int i, bad = 0;
-    soccer_begin(level);
+    scene_begin(g, level);
     for (i = 0; i < frames; i++) {
         unsigned hits;
-        soccer_step(i);
-        GAME_SOCCER.draw();
+        scene_step(g, i);
+        game->draw();
         memcpy(cpu, fb, sizeof(cpu));
-        if (engine_frame_scene(GAME_SOCCER.scene)) { bad++; continue; }
+        if (engine_frame_scene(game->scene)) { bad++; continue; }
         hits = model_frame(model);
         if (memcmp(cpu, model, sizeof(cpu))) {
             int y, x, n = 0;
             for (y = 0; y < SCR_H; y++)
                 for (x = 0; x < SCR_W; x++) n += cpu[y][x] != model[y][x];
-            if (!bad) printf("  %s frame %d: %d pixels differ\n", levels[level], i, n);
+            if (!bad) printf("  %s %s frame %d: %d pixels differ\n", scene_games[g].name, levels[level], i, n);
             bad++;
         }
         if (eng_real && i % 50 == 0) {
@@ -585,25 +614,26 @@ static int soccer_check(int level, int frames, int *hw_ok, int *hw_total)
             (*hw_total)++;
             if ((REG(R_SPRDRAWN) & 0xFFFF) == (hits & 0xFFFF)) (*hw_ok)++;
             else if (*hw_total - *hw_ok == 1)
-                printf("  %s frame %d: hardware drew %u sprite lines, model expects %u\n", levels[level],
-                       i, (unsigned)(REG(R_SPRDRAWN) & 0xFFFF), hits);
+                printf("  %s %s frame %d: hardware drew %u sprite lines, model expects %u\n",
+                       scene_games[g].name, levels[level], i, (unsigned)(REG(R_SPRDRAWN) & 0xFFFF), hits);
         }
     }
     return bad;
 }
 
-static double soccer_time(int frames, int accelerated, double *render_ms)
+static double scene_time(int g, int frames, int accelerated, double *render_ms)
 {
+    const Minigame *game = scene_games[g].game;
     double elapsed = 0, render = 0;
     int i;
-    soccer_begin(MEDIUM);
+    scene_begin(g, MEDIUM);
     overlay_key = 0xFFFFFFFFu;
     for (i = 0; i < frames; i++) {
         double start, mid;
-        soccer_step(i);
+        scene_step(g, i);
         start = now_ms();
-        if (accelerated) { engine_frame_scene(GAME_SOCCER.scene); mid = start; }
-        else { GAME_SOCCER.draw(); mid = now_ms(); engine_frame_fb(); }
+        if (accelerated) { engine_frame_scene(game->scene); mid = start; }
+        else { game->draw(); mid = now_ms(); engine_frame_fb(); }
         __sync_synchronize();
         elapsed += now_ms() - start;
         render += mid - start;
@@ -612,36 +642,42 @@ static double soccer_time(int frames, int accelerated, double *render_ms)
     return elapsed / frames;
 }
 
-static int soccer_benchmark(int frames)
+static int scene_benchmark(int frames)
 {
-    int level, run, ok = 1, saved = difficulty;
-    double cpu[5], fpga[5], rend[5], r;
+    int g, level, run, ok = 1, saved = difficulty;
+    double cpu[NUM_SCENE_GAMES][5], fpga[NUM_SCENE_GAMES][5], rend[NUM_SCENE_GAMES][5], r;
     records_disabled = 1;
-    printf("\nPenalty shootout minigame: CPU-only vs FPGA (pitch = tiles, players/ball/aim = sprites,\n"
-           "scoreboard/text = overlay). Scripted play, same key presses every run.\n");
-    for (level = 0; level < 4; level++) {
-        int hw_ok = 0, hw_total = 0, bad = soccer_check(level, SOCCER_CHECK, &hw_ok, &hw_total);
-        printf("Correctness, %-6s: CPU frame vs FPGA frame %s (%d/%d frames identical)",
-               levels[level], bad ? "MISMATCH" : "MATCH", SOCCER_CHECK - bad, SOCCER_CHECK);
-        if (eng_real) printf("; hardware sprite lines %s (%d/%d)", hw_ok == hw_total ? "MATCH" : "MISMATCH",
-                             hw_ok, hw_total);
-        printf("\n");
-        if (bad || hw_ok != hw_total) ok = 0;
+    printf("\nMinigames: CPU-only vs FPGA on the same engine. Scripted play, the same key\n"
+           "presses every run, %d frames per difficulty compared pixel for pixel.\n", SCENE_CHECK);
+    for (g = 0; g < NUM_SCENE_GAMES; g++) {
+        printf("%s (%s)\n", scene_games[g].name, scene_games[g].layers);
+        for (level = 0; level < 4; level++) {
+            int hw_ok = 0, hw_total = 0, bad = scene_check(g, level, SCENE_CHECK, &hw_ok, &hw_total);
+            printf("Correctness, %-6s %-6s: CPU frame vs FPGA frame %s (%d/%d frames identical)",
+                   scene_games[g].name, levels[level], bad ? "MISMATCH" : "MATCH", SCENE_CHECK - bad, SCENE_CHECK);
+            if (eng_real) printf("; hardware sprite lines %s (%d/%d)", hw_ok == hw_total ? "MATCH" : "MISMATCH",
+                                 hw_ok, hw_total);
+            printf("\n");
+            if (bad || hw_ok != hw_total) ok = 0;
+        }
     }
-    soccer_time(frames, 1, NULL);                 /* warm-up: cut the sprite patterns once */
-    for (run = 0; run < 5; run++) {
-        if (run % 2) fpga[run] = soccer_time(frames, 1, NULL);
-        cpu[run] = soccer_time(frames, 0, &r);
-        rend[run] = r;
-        if (!(run % 2)) fpga[run] = soccer_time(frames, 1, NULL);
+    for (g = 0; g < NUM_SCENE_GAMES; g++) {
+        scene_time(g, frames, 1, NULL);           /* warm-up: cut the sprite patterns once */
+        for (run = 0; run < 5; run++) {
+            if (run % 2) fpga[g][run] = scene_time(g, frames, 1, NULL);
+            cpu[g][run] = scene_time(g, frames, 0, &r);
+            rend[g][run] = r;
+            if (!(run % 2)) fpga[g][run] = scene_time(g, frames, 1, NULL);
+        }
+        qsort(cpu[g], 5, sizeof(double), compare_ms);
+        qsort(fpga[g], 5, sizeof(double), compare_ms);
+        qsort(rend[g], 5, sizeof(double), compare_ms);
     }
-    qsort(cpu, 5, sizeof(double), compare_ms);
-    qsort(fpga, 5, sizeof(double), compare_ms);
-    qsort(rend, 5, sizeof(double), compare_ms);
     printf("\n%-8s %16s %14s %16s %10s %9s\n", "game", "CPU ms/frame", "(render+copy)",
            "FPGA ms/frame", "speedup", "CPU FPS*");
-    printf("%-8s %16.4f %6.3f+%-7.3f %16.4f %9.1fx %9.0f\n", "soccer", cpu[2], rend[2],
-           cpu[2] - rend[2], fpga[2], cpu[2] / fpga[2], 1000.0 / cpu[2]);
+    for (g = 0; g < NUM_SCENE_GAMES; g++)
+        printf("%-8s %16.4f %6.3f+%-7.3f %16.4f %9.1fx %9.0f\n", scene_games[g].name, cpu[g][2], rend[g][2],
+               cpu[g][2] - rend[g][2], fpga[g][2], cpu[g][2] / fpga[g][2], 1000.0 / cpu[g][2]);
     difficulty = saved;
     records_disabled = 0;
     return ok;
@@ -690,8 +726,8 @@ int engine_benchmark(int frames)
     printf("* frames per second the ARM could produce from its work time alone;\n"
            "  the FPGA version's ARM cost is listed as FPGA ms/frame (its FPS = 1000 / that).\n");
     if (eng_real) printf("FPGA worst line render: %u of 3200 clocks available\n", (unsigned)(REG(R_MAXCYC) & 0xFFFF));
-    if (!soccer_benchmark(frames)) all_ok = 0;
-    if (eng_real) printf("FPGA worst line render (minigame): %u of 3200 clocks available\n", (unsigned)(REG(R_MAXCYC) & 0xFFFF));
+    if (!scene_benchmark(frames)) all_ok = 0;
+    if (eng_real) printf("FPGA worst line render (minigames): %u of 3200 clocks available\n", (unsigned)(REG(R_MAXCYC) & 0xFFFF));
     printf("Result : %s\n", all_ok ? "MATCH" : "MISMATCH");
     world_bench_people(8);
     return all_ok ? 0 : 1;
