@@ -266,6 +266,9 @@ int main(int argc, char **argv)
     { int i, n = (int)(time(NULL) % 97); for (i = 0; i < n; i++) rng(); }
     fprintf(stderr, "Champion Town running. Keyboards found: %d. F10 or Ctrl+C quits.\r\n",
             input_keyboards());
+    fprintf(stderr, "Renderer: %s\r\n", !use_engine ? "original DE10-Nano Computer pixel buffer (no custom FPGA engine)"
+            : cpu_renderer ? "FPGA engine image, ARM draws every frame (--engine-cpu comparison mode)"
+            : "FPGA engine: town drawn by FPGA tiles+sprites, minigames drawn by ARM into the FPGA frame buffer");
 
     if (argc == 3 && !strcmp(argv[1], "--bench")) {
         int r = run_benchmark(atoi(argv[2]) > 0 ? atoi(argv[2]) : 300);
@@ -308,7 +311,7 @@ int main(int argc, char **argv)
     }
     input_shutdown();
     audio_stop();
-    if (use_engine) engine_close(); else hw_shutdown();
+    if (use_engine) { engine_report(); engine_close(); } else hw_shutdown();
     fprintf(stderr, "%lu frames, %lu ticks in %.1f s (%.1f fps)\r\n", frames, g_tick,
             now_s() - t0, frames / (now_s() - t0));
     return 0;

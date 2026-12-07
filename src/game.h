@@ -109,6 +109,7 @@ void engine_frame_world(void);
 void engine_frame_fb(void);
 void engine_wait_frame(void);
 int  engine_benchmark(int frames);
+void engine_report(void);
 #define ENGINE_DEFAULT_BASE 0xC4000000u
 
 /* ---- audio.c ---- */

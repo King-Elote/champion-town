@@ -67,7 +67,19 @@ int engine_open(uint32_t phys)
     }
     REG(R_KEY) = KEY_COLOR;
     REG(R_MODE) = 0;
+    fprintf(stderr, "engine: Champion Town FPGA video engine found at 0x%08x (ID TILE), "
+            "HDMI is driven by the hot-swapped FPGA image.\r\n", phys);
     return 0;
+}
+
+static unsigned long fpga_frames, arm_frames;
+void engine_report(void)
+{
+    unsigned long total = fpga_frames + arm_frames;
+    if (!total) return;
+    fprintf(stderr, "engine: %lu frames drawn by FPGA tiles+sprites (%lu%%), "
+            "%lu drawn by ARM into the FPGA frame buffer\r\n",
+            fpga_frames, fpga_frames * 100 / total, arm_frames);
 }
 
 void engine_close(void)
@@ -92,6 +104,7 @@ static void copy_fb(void)
 
 void engine_frame_fb(void)
 {
+    arm_frames++;
     copy_fb();
     REG(R_MODE) = 0;
     overlay_key = 0xFFFFFFFFu;     /* overlay must be re-sent for world mode */
@@ -211,6 +224,7 @@ void engine_frame_world(void)
         overlay_key = k;
     }
     REG(R_MODE) = 1;
+    fpga_frames++;
 }
 
 /* ------------------------------------------------------------ benchmark */
