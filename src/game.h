@@ -96,6 +96,7 @@ void world_draw_map(int camx, int camy);
 int  world_sprites(WSprite *s, int max);
 void world_draw_overlay(void);
 unsigned world_overlay_key(void);
+int  world_bottom_used(void);
 int  world_map_w(void);
 int  world_map_h(void);
 void world_bench_walk(int frame);
@@ -109,12 +110,23 @@ void engine_frame_world(void);
 void engine_frame_fb(void);
 void engine_wait_frame(void);
 int  engine_benchmark(int frames);
+void engine_report(void);
+int  engine_open_fake(void);
+extern void (*engine_hud)(void);
+extern unsigned engine_hud_key;
 #define ENGINE_DEFAULT_BASE 0xC4000000u
 
 /* ---- audio.c ---- */
-enum { SND_KICK, SND_CROWD, SND_RACKET, SND_NET, SND_START, NUM_SOUNDS };
+enum {
+    SND_KICK, SND_CROWD, SND_RACKET, SND_NET, SND_START,     /* START = starter's pistol */
+    SND_WHISTLE, SND_BEEP, SND_GO, SND_BOUNCE, SND_RIM, SND_GROAN, SND_CATCH,
+    SND_STEP, SND_SWING, SND_DIVE, SND_POINT, SND_WIN, SND_LOSE, SND_SELECT,
+    SND_POST, SND_FOUL, NUM_SOUNDS
+};
+enum { MUS_NONE, MUS_TOWN, MUS_HALL, MUS_SOCCER, MUS_HOOPS, MUS_TENNIS, MUS_DASH, NUM_MUSIC };
 void audio_start(void);
 void audio_hall_theme(int enabled);
+void audio_music(int theme);
 void audio_play(int sound);
 void audio_stop(void);
 int audio_preview(void);
@@ -126,6 +138,7 @@ typedef struct {
     void (*start)(void);
     int  (*update)(void);          /* 0 = running, 1 = won, 2 = lost */
     void (*draw)(void);
+    const char *level_info[4];     /* one line per difficulty for the intro */
 } Minigame;
 
 extern const Minigame GAME_SOCCER, GAME_HOOPS, GAME_TENNIS, GAME_DASH;

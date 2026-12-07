@@ -336,7 +336,8 @@ static void draw_tile(int t, int sx, int sy, int tx, int ty)
         pset(sx + 5, sy + 3, RGB(1, 6, 0)); pset(sx + 6, sy + 3, RGB(1, 6, 0));
         break;
     case T_WATER: {
-        int ph = (int)((g_tick / 12 + tx * 3 + ty) % 8);
+        /* static ripples: the FPGA tiles are captured once, so both versions match */
+        int ph = (tx * 3 + ty) % 8;
         rect(sx, sy, TILE, TILE, RGB(0, 2, 3));
         rect(sx + ph, sy + 4, 5, 1, RGB(2, 5, 3));
         rect(sx + ((ph + 5) % 12), sy + 11, 4, 1, RGB(2, 5, 3));
@@ -555,6 +556,15 @@ void world_draw_overlay(void)
             rect(ax + 2, ay + 2, 3, 1, C_WHITE); rect(ax + 3, ay + 3, 1, 1, C_WHITE);
         }
     }
+}
+
+/* Rows at the bottom of the screen the overlay is using (door hint, dialog). */
+int world_bottom_used(void)
+{
+    if (hall_open) return SCR_H;
+    if (dialog_on) return 52;
+    if (!moving && pdir == DIR_UP && pty > 0 && (map[pty - 1][ptx] == T_DOOR || map[pty - 1][ptx] == T_HALL_DOOR)) return 16;
+    return 0;
 }
 
 /* Changes whenever the overlay's content changes (so FPGA mode can skip
