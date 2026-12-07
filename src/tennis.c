@@ -3,6 +3,7 @@
  * bounces, which gives the pro less time to react. Stronger pros punish a
  * player camped at the net with lobs. */
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "game.h"
@@ -253,10 +254,18 @@ static int ball_height(void)
     return (int)(sinf(t * 3.14159f) * 6);
 }
 
-static void tennis_draw(void)
+/* ------------------------------------------------------------------ drawing
+ * Three layers, like soccer.c: the court is the FPGA tile background; both
+ * players, the reach marks, the swing, the ball and its shadow are FPGA
+ * sprites; the scores and messages are the overlay. tennis_draw() (the ARM
+ * path) draws the same layers in the same order. */
+enum { OBJ_PRO = 1, OBJ_YOU, OBJ_SWING, OBJ_SHADOW, OBJ_BALL3, OBJ_BALL4, OBJ_REACH = 10 /* + level */ };
+
+static void tennis_draw_bg(int v, int camx)
 {
-    char buf[48];
-    int i, h;
+    (void)camx;
+    int i;
+    (void)v;
     rect(0, 0, SCR_W, SCR_H, RGB(1, 3, 1));
     rect(CL - 10, CT - 10, CR - CL + 20, CB - CT + 20, RGB(5, 2, 1));
     rect(CL, CT, CR - CL, CB - CT, RGB(0, 4, 1));
@@ -271,22 +280,43 @@ static void tennis_draw(void)
     for (i = CL - 8; i < CR + 8; i += 4) pset(i, NET_Y, C_DGREY);
     rect(CL - 10, NET_Y - 3, 3, 6, C_DGREY);
     rect(CR + 7, NET_Y - 3, 3, 6, C_DGREY);
+}
 
-    draw_player((int)cx, CPU_Y - 8, 1, C_WHITE);
-    draw_player((int)px, (int)py + 8, 0, C_YELLOW);
-    /* reach guide: wider on easier levels */
-    if (LV[difficulty].reach > 0) {
-        int r = HALF + (int)LV[difficulty].reach;
-        pset((int)px - r, (int)py - 8, C_YELLOW);
-        pset((int)px + r, (int)py - 8, C_YELLOW);
+static int tennis_bg_variant(void) { return 0; }
+
+static void tennis_draw_obj(int kind, int x, int y)
+{
+    if (kind == OBJ_PRO) draw_player(x, y, 1, C_WHITE);
+    else if (kind == OBJ_YOU) draw_player(x, y, 0, C_YELLOW);
+    else if (kind == OBJ_SWING) line(x - HALF, y, x + HALF, y - 4, C_WHITE);
+    else if (kind == OBJ_SHADOW) ellipse_fill(x, y, 3, 2, RGB(0, 1, 1));
+    else if (kind == OBJ_BALL3 || kind == OBJ_BALL4) circle_fill(x, y, kind == OBJ_BALL4 ? 4 : 3, RGB(6, 7, 0));
+    else if (kind >= OBJ_REACH && kind < OBJ_REACH + 4) {
+        int r = HALF + (int)LV[kind - OBJ_REACH].reach;
+        pset(x - r, y, C_YELLOW);
+        pset(x + r, y, C_YELLOW);
     }
+}
 
-    if (swing > 0) line((int)px - HALF, (int)py, (int)px + HALF, (int)py - 4, C_WHITE);
+#define ADD(k, ax, ay) do { if (n < max) { o[n].kind = (k); o[n].x = (ax); o[n].y = (ay); n++; } } while (0)
 
+static int tennis_objects(SceneObj *o, int max)
+{
+    int n = 0, h;
+    ADD(OBJ_PRO, (int)cx, CPU_Y - 8);
+    ADD(OBJ_YOU, (int)px, (int)py + 8);
+    /* reach guide: wider on easier levels */
+    if (LV[difficulty].reach > 0) ADD(OBJ_REACH + difficulty, (int)px, (int)py - 8);
+    if (swing > 0) ADD(OBJ_SWING, (int)px, (int)py);
     h = ball_height();
-    ellipse_fill((int)bx + 2, (int)by + 2, 3, 2, RGB(0, 1, 1));
-    circle_fill((int)bx, (int)by - h, h > 20 ? 4 : 3, RGB(6, 7, 0));
+    ADD(OBJ_SHADOW, (int)bx + 2, (int)by + 2);
+    ADD(h > 20 ? OBJ_BALL4 : OBJ_BALL3, (int)bx, (int)by - h);
+    return n;
+}
 
+static void tennis_draw_overlay(void)
+{
+    char buf[48];
     snprintf(buf, sizeof(buf), "YOU %d", pscore);
     text_shadow(6, 200, buf, C_CYAN, 1);
     snprintf(buf, sizeof(buf), "PRO %d", cscore);
@@ -304,6 +334,30 @@ static void tennis_draw(void)
     }
 }
 
+static unsigned tennis_overlay_key(void)
+{
+    unsigned k = 2166136261u;
+#define MIX(v) (k = (k ^ (unsigned)(v)) * 16777619u)
+    MIX(pscore); MIX(cscore); MIX(difficulty); MIX(player_serves);
+    MIX((unsigned)(uintptr_t)flash); MIX((unsigned)(uintptr_t)msg);
+#undef MIX
+    return k;
+}
+
+static void tennis_draw(void)
+{
+    SceneObj o[SCENE_MAX_OBJS];
+    int n = tennis_objects(o, SCENE_MAX_OBJS), i;
+    tennis_draw_bg(0, 0);
+    for (i = 0; i < n; i++) tennis_draw_obj(o[i].kind, o[i].x, o[i].y);
+    tennis_draw_overlay();
+}
+
+static const Scene TENNIS_SCENE = {
+    1, tennis_draw_bg, tennis_bg_variant, tennis_objects, tennis_draw_obj,
+    tennis_draw_overlay, tennis_overlay_key
+};
+
 const Minigame GAME_TENNIS = {
     "RALLY MATCH",
     "LEFT / RIGHT MOVES. UP RUNS TO THE NET,\n"
@@ -316,5 +370,6 @@ const Minigame GAME_TENNIS = {
     { "BIG RACKET, SLOW PRO, NO LOBS",
       "PRO AIMS SOMETIMES, LOBS NOW AND THEN",
       "SMALL RACKET, FAST PRO, AIMS AWAY",
-      "TINY TIMING, PRO PUNISHES THE NET" }
+      "TINY TIMING, PRO PUNISHES THE NET" },
+    &TENNIS_SCENE
 };

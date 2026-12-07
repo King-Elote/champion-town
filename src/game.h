@@ -51,6 +51,7 @@ int  key_held(int k);
 int  key_pressed(int k);
 int  confirm_pressed(void);      /* A or START */
 int  input_keyboards(void);
+void input_script(int k);        /* benchmark: this key is pressed until the next call (-1 = none) */
 
 /* ---- gfx.c ---- */
 typedef struct {
@@ -78,6 +79,7 @@ void draw_trophy(int x, int y, int lit);
 void draw_trophy_big(int x, int y, int scale);
 void screenshot(void);
 uint32_t rng(void);
+void rng_seed(uint32_t s);
 int  rnd(int lo, int hi);          /* inclusive */
 
 enum { DIR_DOWN, DIR_UP, DIR_LEFT, DIR_RIGHT };
@@ -109,6 +111,8 @@ void engine_build_world(void);
 void engine_frame_world(void);
 void engine_frame_fb(void);
 void engine_wait_frame(void);
+struct Scene;
+int  engine_frame_scene(const struct Scene *sc);   /* 0 = FPGA drew it, -1 = use the ARM path */
 int  engine_benchmark(int frames);
 void engine_report(void);
 int  engine_open_fake(void);
@@ -132,6 +136,24 @@ void audio_stop(void);
 int audio_preview(void);
 
 /* ---- minigames ---- */
+/* A minigame that the FPGA engine can draw splits its picture into layers:
+ * a static background (FPGA tiles), moving objects that only translate
+ * (FPGA sprites), and an overlay of text/HUD (FB overlay). The game's own
+ * draw() must draw exactly these layers in this order. */
+#define SCENE_MAX_OBJS 40
+typedef struct { int kind, x, y; } SceneObj;
+typedef struct Scene {
+    int      variants;                          /* number of background variants */
+    void     (*draw_bg)(int variant, int camx); /* full-screen background seen from camx */
+    int      (*bg_variant)(void);               /* variant showing now */
+    int      (*objects)(SceneObj *o, int max);  /* moving objects, back to front */
+    void     (*draw_obj)(int kind, int x, int y); /* draw one object at its anchor */
+    void     (*draw_overlay)(void);             /* text/HUD on top */
+    unsigned (*overlay_key)(void);              /* changes when the overlay changes */
+    int      (*camera)(void);                   /* NULL: fixed screen; else scroll x in pixels */
+    int      col_min, col_max;                  /* scrolling: world tile columns that exist */
+} Scene;
+
 typedef struct {
     const char *title;
     const char *howto;
@@ -139,6 +161,7 @@ typedef struct {
     int  (*update)(void);          /* 0 = running, 1 = won, 2 = lost */
     void (*draw)(void);
     const char *level_info[4];     /* one line per difficulty for the intro */
+    const Scene *scene;            /* non-NULL: the FPGA engine can draw it */
 } Minigame;
 
 extern const Minigame GAME_SOCCER, GAME_HOOPS, GAME_TENNIS, GAME_DASH;
@@ -146,6 +169,7 @@ extern char g_result[96];
 enum { SPORT_SOCCER, SPORT_HOOPS, SPORT_TENNIS, SPORT_DASH, NUM_GAMES };
 extern const char *const levels[];
 void records_load(void);
+extern int records_disabled;
 void records_finish(int game, int first, int second, int won);
 void records_draw(int level);
 

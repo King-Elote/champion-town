@@ -17,7 +17,25 @@ Collect all four trophies to fill the Hall of Champions.
   writes 2 scroll registers and 4 sprite words over the HPS-to-FPGA bridge.
   Tiles, sprite patterns and the map are uploaded once at startup (setup,
   outside the timer). HUD and dialog text are an overlay re-sent only when
-  they change. The minigames are drawn by the ARM in both modes.
+  they change.
+* **All four minigames on the FPGA too**: the same engine,
+  same bitstream. When the game starts, the ARM draws the static pitch, stands
+  and goal once (6 variants: cheering stands and the flashing post), cuts them
+  into tiles and uploads them with one 20x15 map per variant. The referee,
+  keeper, ball, shooter and aim marks are drawn once per pose and cut into
+  16x16 sprite patterns, cached in the engine's 64 pattern slots. Per frame the
+  ARM writes only the sprite words (about 20), plus 75 map words when the
+  background variant changes and the overlay when the scoreboard or text
+  changes. `soccer.c` draws the CPU frame from exactly the same three layers, so
+  both versions make the same picture. Hoops (gym = tiles; shooter, ball, aim
+  dots and the power meter = sprites) and tennis (court = tiles; players, swing,
+  ball and shadow = sprites) work the same way. The 100 m dash scrolls: its
+  3,600 px track is cut into 225 tile columns (154 unique tiles), and the ARM
+  streams each column into the engine's 64-column map as it comes into view
+  (15 map words) while the scroll register follows the camera. Its runners,
+  HUD digits and speed bar are sprites. The engine has one scroll register
+  per frame, so the crowd now scrolls with the track (it used to scroll at a
+  third of the speed) and repeats every 160 px.
 
 Both versions run on the same hot-swapped FPGA image, so the comparison is
 fair. The metric is **ARM time per frame** (and the frame rate it allows).
@@ -29,7 +47,12 @@ the frame that a bit-exact C model of the RTL builds from exactly the data
 the driver gave the engine. The engine's RAMs are write-only, so this is how
 we can read the picture back. On the board it also reads the engine's own
 `SPR_DRAWN` counter, which counts the sprite lines the hardware really drew,
-and checks it against the model. It prints `MATCH` or `MISMATCH`.
+and checks it against the model. It prints `MATCH` or `MISMATCH`. It then does
+the same for each FPGA minigame: a scripted game (the same key presses every
+run; for soccer this covers aiming, the shot clock running out, early fouls,
+dives, saves and the cheering stands) is played for 1,000 frames on each
+difficulty, and every frame is compared. A timing table per game follows the
+town table.
 
 **Measuring.** The same `clock_gettime(CLOCK_MONOTONIC)` timer is used for both
 versions, built with `-O2`. Each version runs 5 times and the median is
@@ -49,6 +72,26 @@ words per frame instead of 19,200. The FPGA's worst line takes 792 of the
 3,200 clocks it has, so the hardware has about 4x headroom. More people add
 CPU render time (0.565 to 0.602 ms) but no FPGA time, because sprites cost the
 hardware nothing extra per frame.
+
+**Minigame results (board, median of 5, MEDIUM, same scripted play for both
+versions).** Every game MATCHes on every difficulty: 1,000/1,000 frames
+identical, and the hardware sprite-line counts match the model (20/20 checks).
+
+| game   | CPU-only ms/frame (render + copy) | FPGA ms/frame | speedup | CPU-only FPS* |
+|--------|-----------------------------------|---------------|---------|---------------|
+| soccer | 4.7772 (0.436 + 4.341)            | 0.0179        | 267.5x  | 209           |
+| hoops  | 4.4791 (0.161 + 4.318)            | 0.3545        | 12.6x   | 223           |
+| tennis | 4.4968 (0.181 + 4.316)            | 0.0407        | 110.6x  | 222           |
+| dash   | 4.4826 (0.161 + 4.321)            | 0.0897        | 50.0x   | 223           |
+
+As in the town, about 4.3 ms of the CPU-only time is the 76.8 KB frame copy
+through the bridge. The FPGA versions send only sprite words, map columns
+(dash) and, when its text changes, the overlay. The overlay explains the spread:
+soccer's text rarely changes, but in hoops the "ANGLE" readout changes while
+UP/DOWN is held, so the overlay is re-sent on many frames. The dash re-sends 15
+map words per new tile column. The worst minigame line takes 1,224 of the 3,200
+clocks available. (An earlier soccer-only run with 2,000 frames per difficulty
+gave the same picture: MATCH, 265x.)
 
 **Live metric.** While playing, the top of the town screen (or the bottom of a
 minigame) shows `FPGA 60 FPS  ARM 0.03 MS` or `ARM 60 FPS  ARM 9.80 MS`: frames shown in the last

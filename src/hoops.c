@@ -1,6 +1,7 @@
 /* Hoops Gym: side-view free shooting. UP/DOWN set angle, Z shoots with the
  * power shown on the swinging meter. */
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include "game.h"
 
@@ -137,12 +138,20 @@ static int hoops_update(void)
     return 0;
 }
 
-static void hoops_draw(void)
-{
-    int i;
-    char buf[48];
-    static const Outfit baller = { RGB(7, 3, 0), RGB(0, 0, 2), RGB(0, 0, 1), RGB(1, 0, 0), RGB(5, 3, 1), RGB(0, 0, 2) };
+/* ------------------------------------------------------------------ drawing
+ * Three layers, like soccer.c: the gym is the FPGA tile background; the
+ * shooter, aim dots, ball and power meter are FPGA sprites; the score box,
+ * angle panel and messages are the overlay. hoops_draw() (the ARM path)
+ * draws the same layers in the same order. */
+enum { OBJ_SHOOTER = 1, OBJ_DOT, OBJ_BALL, OBJ_METER, OBJ_BAR = 10 /* + colour 0..2 */,
+       OBJ_BAR_LOW = 20 /* + height 1..15 */ };
+static const uint8_t BAR_C[3] = { C_GREEN, C_YELLOW, C_RED };
 
+static void hoops_draw_bg(int v, int camx)
+{
+    (void)camx;
+    int i;
+    (void)v;
     /* back wall and crowd banner */
     rect(0, 0, SCR_W, FLOOR_Y, RGB(1, 1, 2));
     for (i = 0; i < SCR_W; i += 32) rect(i, 0, 16, 40, RGB(2, 1, 2));
@@ -166,11 +175,32 @@ static void hoops_draw(void)
         line(x0, RIM_Y + 2, x1, RIM_Y + 20, C_WHITE);
     }
     line(RIM_L + 6, RIM_Y + 20, RIM_L + 22, RIM_Y + 20, C_WHITE);
+}
 
-    /* shooter */
-    draw_person(sx, FLOOR_Y - 32, DIR_RIGHT, 0, 2, &baller);
+static int hoops_bg_variant(void) { return 0; }
 
-    /* ball */
+static void hoops_draw_obj(int kind, int x, int y)
+{
+    static const Outfit baller = { RGB(7, 3, 0), RGB(0, 0, 2), RGB(0, 0, 1), RGB(1, 0, 0), RGB(5, 3, 1), RGB(0, 0, 2) };
+    if (kind == OBJ_SHOOTER) draw_person(x, y, DIR_RIGHT, 0, 2, &baller);
+    else if (kind == OBJ_DOT) circle_fill(x, y, 1, C_YELLOW);
+    else if (kind == OBJ_BALL) {
+        circle_fill(x, y, BALL_R, C_ORANGE);
+        circle(x, y, BALL_R, C_BLACK);
+        line(x - BALL_R, y, x + BALL_R, y, C_BLACK);
+    } else if (kind == OBJ_METER) {
+        rect(x, y, 14, 104, RGB(0, 0, 1));
+        frame_rect(x, y, 14, 104, C_WHITE);
+    } else if (kind >= OBJ_BAR && kind < OBJ_BAR + 3) rect(x, y, 10, 16, BAR_C[kind - OBJ_BAR]);
+    else if (kind > OBJ_BAR_LOW && kind < OBJ_BAR_LOW + 16) rect(x, y, 10, kind - OBJ_BAR_LOW, C_GREEN);
+}
+
+#define ADD(k, ax, ay) do { if (n < max) { o[n].kind = (k); o[n].x = (ax); o[n].y = (ay); n++; } } while (0)
+
+static int hoops_objects(SceneObj *o, int max)
+{
+    int n = 0, i;
+    ADD(OBJ_SHOOTER, sx, FLOOR_Y - 32);
     if (phase == READY) {
         float a = angle * 3.14159f / 180;
         bx = sx + 18; by = 166;
@@ -180,24 +210,27 @@ static void hoops_draw(void)
             int step;
             for (step = 1; step <= LV[difficulty].dots * 4 && y < FLOOR_Y && x < BOARD_X; step++) {
                 dy += GRAV; x += dx; y += dy;
-                if (step % 4 == 0) circle_fill((int)x, (int)y, 1, C_YELLOW);
+                if (step % 4 == 0) ADD(OBJ_DOT, (int)x, (int)y);
             }
         } else
             for (i = 1; i <= LV[difficulty].dots; i++)
-                circle_fill((int)(bx + cosf(a) * i * 9), (int)(by - sinf(a) * i * 9), 1, C_YELLOW);
+                ADD(OBJ_DOT, (int)(bx + cosf(a) * i * 9), (int)(by - sinf(a) * i * 9));
     }
-    circle_fill((int)bx, (int)by, BALL_R, C_ORANGE);
-    circle((int)bx, (int)by, BALL_R, C_BLACK);
-    line((int)bx - BALL_R, (int)by, (int)bx + BALL_R, (int)by, C_BLACK);
+    ADD(OBJ_BALL, (int)bx, (int)by);
+    ADD(OBJ_METER, 4, 50);
+    {   /* power bar: rect(6, 152 - h, 10, h) as 16-row blocks */
+        int h = (int)power, c = h > 75 ? 2 : h > 40 ? 1 : 0;
+        if (h >= 16) {
+            for (i = 16; i <= h; i += 16) ADD(OBJ_BAR + c, 6, 152 - i);
+            if (h % 16) ADD(OBJ_BAR + c, 6, 152 - h);
+        } else if (h > 0) ADD(OBJ_BAR_LOW + h, 6, 152 - h);
+    }
+    return n;
+}
 
-    /* HUD */
-    rect(4, 50, 14, 104, RGB(0, 0, 1));
-    frame_rect(4, 50, 14, 104, C_WHITE);
-    {
-        int h = (int)power;
-        uint8_t c = h > 75 ? C_RED : h > 40 ? C_YELLOW : C_GREEN;
-        rect(6, 152 - h, 10, h, c);
-    }
+static void hoops_draw_overlay(void)
+{
+    char buf[48];
     text(4, 158, "PWR", C_WHITE, 1);
     snprintf(buf, sizeof(buf), "SHOT %d/%d  MADE %d/%d", shot + (shot < SHOTS ? 1 : 0), SHOTS, made, NEED);
     rect(SCR_W - 146, 4, 142, 16, RGB(0, 0, 1));
@@ -212,6 +245,30 @@ static void hoops_draw(void)
         text_center(70, msg, scored ? C_YELLOW : C_RED, 3);
 }
 
+static unsigned hoops_overlay_key(void)
+{
+    unsigned k = 2166136261u;
+#define MIX(v) (k = (k ^ (unsigned)(v)) * 16777619u)
+    MIX(shot); MIX(made); MIX(difficulty); MIX(phase == READY); MIX(angle);
+    MIX(phase == SHOW); MIX(scored); MIX((unsigned)(uintptr_t)msg);
+#undef MIX
+    return k;
+}
+
+static void hoops_draw(void)
+{
+    SceneObj o[SCENE_MAX_OBJS];
+    int n = hoops_objects(o, SCENE_MAX_OBJS), i;
+    hoops_draw_bg(0, 0);
+    for (i = 0; i < n; i++) hoops_draw_obj(o[i].kind, o[i].x, o[i].y);
+    hoops_draw_overlay();
+}
+
+static const Scene HOOPS_SCENE = {
+    1, hoops_draw_bg, hoops_bg_variant, hoops_objects, hoops_draw_obj,
+    hoops_draw_overlay, hoops_overlay_key
+};
+
 const Minigame GAME_HOOPS = {
     "HOOPS SHOOTOUT",
     "UP / DOWN CHANGES YOUR SHOOTING ANGLE.\n"
@@ -223,5 +280,6 @@ const Minigame GAME_HOOPS = {
     { "NEED 4/10, CLOSE SPOTS, ARC PREVIEW",
       "NEED 5/10, MID RANGE, AIM LINE",
       "NEED 6/10, LONG SHOTS, FAST METER",
-      "NEED 7/10, DEEP SHOTS, NO GUIDE" }
+      "NEED 7/10, DEEP SHOTS, NO GUIDE" },
+    &HOOPS_SCENE
 };
