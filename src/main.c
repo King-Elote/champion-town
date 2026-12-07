@@ -65,9 +65,14 @@ static unsigned hud_version;
 
 static void hud_draw(void)
 {
-    int w = text_width(hud_text, 1), y = state == S_WORLD ? 6 : SCR_H - 9;
-    int x = state == S_WORLD ? 76 : 2;
+    /* Bottom-left corner, above the door hint or dialog in town. */
+    int w = text_width(hud_text, 1), x = 4, y = SCR_H - 10;
     if (!hud_text[0]) return;
+    if (state == S_WORLD) {
+        int used = world_bottom_used();
+        if (used >= SCR_H) return;                 /* Hall of Fame screen */
+        y -= used;
+    }
     rect(x - 2, y - 2, w + 4, 11, C_BLACK);
     text(x, y, hud_text, C_YELLOW, 1);
 }

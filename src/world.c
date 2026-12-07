@@ -558,6 +558,15 @@ void world_draw_overlay(void)
     }
 }
 
+/* Rows at the bottom of the screen the overlay is using (door hint, dialog). */
+int world_bottom_used(void)
+{
+    if (hall_open) return SCR_H;
+    if (dialog_on) return 52;
+    if (!moving && pdir == DIR_UP && pty > 0 && (map[pty - 1][ptx] == T_DOOR || map[pty - 1][ptx] == T_HALL_DOOR)) return 16;
+    return 0;
+}
+
 /* Changes whenever the overlay's content changes (so FPGA mode can skip
  * re-uploading an unchanged overlay). */
 unsigned world_overlay_key(void)

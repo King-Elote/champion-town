@@ -34,6 +34,7 @@ static unsigned long vm_tick;
 static int pressed[K_COUNT];
 static int pressed_next[K_COUNT];
 static int tty_ok;
+static int tty_seen;            /* input arrived from the VM controls / serial */
 static struct termios tty_saved;
 static unsigned long last_scan;
 
@@ -135,6 +136,7 @@ static void poll_tty(void)
     unsigned char buf[64];
     int n, i;
     n = read(0, buf, sizeof(buf));
+    if (n > 0) tty_seen = 1;
     for (i = 0; i < n; i++) {
         unsigned char c = buf[i];
         if ((c & 0xf0) == 0x80) {
@@ -238,4 +240,4 @@ int key_held(int k)
 }
 
 int confirm_pressed(void) { return pressed[K_A] || pressed[K_START]; }
-int input_keyboards(void) { return kbd_count; }
+int input_keyboards(void) { return kbd_count + tty_seen; }

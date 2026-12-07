@@ -96,6 +96,7 @@ void world_draw_map(int camx, int camy);
 int  world_sprites(WSprite *s, int max);
 void world_draw_overlay(void);
 unsigned world_overlay_key(void);
+int  world_bottom_used(void);
 int  world_map_w(void);
 int  world_map_h(void);
 void world_bench_walk(int frame);
