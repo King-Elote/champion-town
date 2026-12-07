@@ -17,7 +17,18 @@ Collect all four trophies to fill the Hall of Champions.
   writes 2 scroll registers and 4 sprite words over the HPS-to-FPGA bridge.
   Tiles, sprite patterns and the map are uploaded once at startup (setup,
   outside the timer). HUD and dialog text are an overlay re-sent only when
-  they change. The minigames are drawn by the ARM in both modes.
+  they change.
+* **Minigames on the FPGA too** (penalty shootout so far): the same engine,
+  same bitstream. When the game starts, the ARM draws the static pitch, stands
+  and goal once (6 variants: cheering stands and the flashing post), cuts them
+  into tiles and uploads them with one 20x15 map per variant. The referee,
+  keeper, ball, shooter and aim marks are drawn once per pose and cut into
+  16x16 sprite patterns, cached in the engine's 64 pattern slots. Per frame the
+  ARM writes only the sprite words (about 20), plus 75 map words when the
+  background variant changes and the overlay when the scoreboard or text
+  changes. `soccer.c` draws the CPU frame from exactly the same three layers, so
+  both versions make the same picture. Hoops, tennis and the dash are still drawn
+  by the ARM into the frame buffer.
 
 Both versions run on the same hot-swapped FPGA image, so the comparison is
 fair. The metric is **ARM time per frame** (and the frame rate it allows).
@@ -29,7 +40,11 @@ the frame that a bit-exact C model of the RTL builds from exactly the data
 the driver gave the engine. The engine's RAMs are write-only, so this is how
 we can read the picture back. On the board it also reads the engine's own
 `SPR_DRAWN` counter, which counts the sprite lines the hardware really drew,
-and checks it against the model. It prints `MATCH` or `MISMATCH`.
+and checks it against the model. It prints `MATCH` or `MISMATCH`. It then does
+the same for the penalty shootout: a scripted game (the same key presses every
+run, covering aiming, the shot clock running out, early fouls, dives, saves and
+the cheering stands) is played for 2,000 frames on each difficulty, and every
+frame is compared. Its timing table follows the town table.
 
 **Measuring.** The same `clock_gettime(CLOCK_MONOTONIC)` timer is used for both
 versions, built with `-O2`. Each version runs 5 times and the median is

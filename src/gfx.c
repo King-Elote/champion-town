@@ -20,6 +20,7 @@ uint32_t rng(void)
     rng_state ^= rng_state << 5;
     return rng_state;
 }
+void rng_seed(uint32_t s) { rng_state = s ? s : 1; }
 int rnd(int lo, int hi) { return lo + (int)(rng() % (uint32_t)(hi - lo + 1)); }
 
 /* ------------------------------------------------------------ primitives */

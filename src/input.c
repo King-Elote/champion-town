@@ -241,3 +241,10 @@ int key_held(int k)
 
 int confirm_pressed(void) { return pressed[K_A] || pressed[K_START]; }
 int input_keyboards(void) { return kbd_count + tty_seen; }
+
+/* Benchmark scripts drive the minigames without a keyboard. */
+void input_script(int k)
+{
+    int i;
+    for (i = 0; i < K_COUNT; i++) pressed[i] = (i == k);
+}

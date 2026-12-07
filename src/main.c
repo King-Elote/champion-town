@@ -318,7 +318,7 @@ int main(int argc, char **argv)
             input_keyboards());
     fprintf(stderr, "Renderer: %s\r\n", !use_engine ? "original DE10-Nano Computer pixel buffer (no custom FPGA engine)"
             : cpu_renderer ? "FPGA engine image, ARM draws every frame (--engine-cpu comparison mode)"
-            : "FPGA engine: town drawn by FPGA tiles+sprites, minigames drawn by ARM into the FPGA frame buffer");
+            : "FPGA engine: town and penalty shootout drawn by FPGA tiles+sprites, other minigames drawn by ARM into the FPGA frame buffer");
 
     if (argc == 3 && !strcmp(argv[1], "--bench")) {
         int r = run_benchmark(atoi(argv[2]) > 0 ? atoi(argv[2]) : 300);
@@ -354,6 +354,8 @@ int main(int argc, char **argv)
             int fpga = 0;
             if (use_engine) {
                 if (!cpu_renderer && state == S_WORLD && wipe == 0) { engine_frame_world(); fpga = 1; } /* FPGA draws */
+                else if (!cpu_renderer && state == S_PLAY && wipe == 0 &&
+                         !engine_frame_scene(games[cur_game]->scene)) fpga = 1;                    /* FPGA draws */
                 else { draw(); hud_draw(); engine_frame_fb(); }                                       /* ARM draws */
                 hud_update(now_s(), (now_s() - w0) * 1000.0, fpga);
                 engine_wait_frame();

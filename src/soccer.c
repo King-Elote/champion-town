@@ -4,6 +4,7 @@
  * Defending: after the whistle the CPU runs up and shoots. Dive LEFT or
  * RIGHT (or jump UP for a high central shot) to reach the ball. */
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include "game.h"
 
@@ -257,81 +258,37 @@ static int soccer_update(void)
     return 0;
 }
 
-static void draw_keeper(void)
-{
-    const uint8_t shirt = defending ? C_YELLOW : C_PURPLE, glove = defending ? C_GREEN : C_YELLOW;
-    int x = (int)kx;
-    if (dive == JUMP && kdive > 0.1f) {
-        int y = GOAL_B - (int)(kdive * 14);
-        rect(x - 8, y - 30, 16, 18, shirt);
-        rect(x - 7, y - 12, 5, 12, C_BLACK);
-        rect(x + 2, y - 12, 5, 12, C_BLACK);
-        circle_fill(x, y - 36, 6, C_SKIN);
-        line(x - 6, y - 30, x - 10, y - 50, shirt);
-        line(x + 6, y - 30, x + 10, y - 50, shirt);
-        circle_fill(x - 10, y - 52, 3, glove);
-        circle_fill(x + 10, y - 52, 3, glove);
-    } else if (dive == STAND || dive == JUMP || kdive < 0.2f) {
-        rect(x - 8, GOAL_B - 30, 16, 18, shirt);
-        rect(x - 7, GOAL_B - 12, 5, 12, C_BLACK);
-        rect(x + 2, GOAL_B - 12, 5, 12, C_BLACK);
-        circle_fill(x, GOAL_B - 36, 6, C_SKIN);
-        line(x - 8, GOAL_B - 28, x - 16, GOAL_B - 40, shirt);
-        line(x + 8, GOAL_B - 28, x + 16, GOAL_B - 40, shirt);
-        circle_fill(x - 16, GOAL_B - 41, 3, glove);
-        circle_fill(x + 16, GOAL_B - 41, 3, glove);
-    } else {
-        int dir = dive == DIVE_L ? -1 : 1;
-        int y = GOAL_B - 20 - (int)(kdive * 22);
-        rect(x - 14, y - 6, 28, 12, shirt);
-        circle_fill(x + dir * 18, y, 6, C_SKIN);
-        rect(dir > 0 ? x - 28 : x + 14, y - 3, 14, 6, C_BLACK);
-        circle_fill(x + dir * 30, y - 6, 4, glove);
-        circle_fill(x + dir * 28, y + 6, 4, glove);
-    }
-}
+/* ------------------------------------------------------------------ drawing
+ * The picture is split into three layers so the FPGA engine can draw it:
+ *   background : stands, pitch, goal (static; 6 variants for cheering
+ *                stands and the flashing post) -> FPGA tiles
+ *   objects    : referee, keeper, ball, shooter, aim marks, each drawn at
+ *                an anchor point and only ever moved -> FPGA sprites
+ *   overlay    : scoreboard, panels and text -> FB overlay, re-sent only
+ *                when its text changes
+ * soccer_draw() (the ARM / CPU-only path) draws the same three layers in
+ * the same order, so both renderers make the identical frame. */
+enum {
+    OBJ_REF = 1,
+    OBJ_KEEPER = 10,        /* + pose * 2 + defending (pose 0 stand, 1 jump, 2 dive L, 3 dive R) */
+    OBJ_SHADOW = 30,        /* + radius */
+    OBJ_BALL = 40,          /* + radius * 4 + inner radius */
+    OBJ_SHOOTER = 80,       /* + frame * 2 + defending */
+    OBJ_VLINE = 90,         /* + 0 yellow, 1 red */
+    OBJ_HLINE = 92,
+    OBJ_RING = 94,
+};
 
-static void draw_referee(void)
-{
-    static const Outfit ref = { C_BLACK, C_BLACK, C_DGREY, RGB(1, 0, 0), C_SKIN, C_BLACK };
-    draw_person(22, 150, DIR_RIGHT, 0, 2, &ref);
-    if (whistle_flash > 0) {
-        rect(44, 158, 4, 2, C_LGREY);
-        text_shadow(8, 136, "PHWEET!", C_YELLOW, 1);
-        line(50, 156, 56, 150, C_WHITE);
-        line(50, 159, 58, 159, C_WHITE);
-    }
-}
-
-static void draw_shooter(void)
-{
-    static const Outfit you = { RGB(0, 2, 3), RGB(7, 1, 0), RGB(4, 0, 0), RGB(2, 1, 0), C_SKIN, C_WHITE };
-    static const Outfit cpu = { C_RED, C_WHITE, C_LGREY, RGB(1, 0, 0), RGB(5, 3, 1), C_BLACK };
-    int x = 112, y = 172, frame = 0;
-    if (phase == RUNUP) {
-        int total = LV[difficulty].runup, done = total - timer;
-        x = 112 + 20 * done / (total > 0 ? total : 1);
-        y = 172 + 8 * done / (total > 0 ? total : 1);
-        frame = 1 + ((done / 6) & 1);
-        if (frame == 2) frame = 0;
-    } else if (phase == FLY || phase == SHOW) {
-        x = 134; y = 180;
-    }
-    draw_person(x, y, DIR_RIGHT, frame, 2, defending ? &cpu : &you);
-}
-
-static void soccer_draw(void)
+static void soccer_draw_bg(int v)
 {
     int i, j;
-    int show_target = defending && (LV[difficulty].show == 2 ? phase != WAIT
-                      : LV[difficulty].show == 1 ? (phase == FLY || phase == SHOW) : phase == SHOW);
+    int cheer = v % 3, postflash = v / 3;
     /* stands */
     rect(0, 0, SCR_W, 60, RGB(1, 1, 2));
     for (j = 0; j < 6; j++)
         for (i = 0; i < 40; i++) {
             static const uint8_t cc[] = { C_RED, C_WHITE, C_YELLOW, C_CYAN, C_PINK, C_ORANGE };
-            int cheer = phase == SHOW && last_goal != defending;
-            int bounce = (cheer && ((i + j + g_tick / 6) & 1)) ? 2 : 0;
+            int bounce = (cheer && ((i + j + (cheer - 1)) & 1)) ? 2 : 0;
             circle_fill(4 + i * 8 + (j & 1) * 4, 6 + j * 8 - bounce, 2, cc[(i * 7 + j * 3) % 6]);
         }
     /* pitch with stripes */
@@ -342,7 +299,7 @@ static void soccer_draw(void)
     for (i = GOAL_L; i < GOAL_R; i += 6) line(i, GOAL_T, i, GOAL_B, C_LGREY);
     for (j = GOAL_T; j < GOAL_B; j += 6) line(GOAL_L, j, GOAL_R, j, C_LGREY);
     {
-        uint8_t pc = (phase == SHOW && post && (g_tick & 4)) ? C_YELLOW : C_WHITE;
+        uint8_t pc = postflash ? C_YELLOW : C_WHITE;
         rect(GOAL_L - 4, GOAL_T - 4, 4, GOAL_B - GOAL_T + 4, pc);
         rect(GOAL_R, GOAL_T - 4, 4, GOAL_B - GOAL_T + 4, pc);
         rect(GOAL_L - 4, GOAL_T - 4, GOAL_R - GOAL_L + 8, 4, pc);
@@ -350,29 +307,132 @@ static void soccer_draw(void)
     rect(0, GOAL_B, SCR_W, 2, C_WHITE);
     /* penalty spot */
     circle_fill(160, 205, 2, C_WHITE);
+}
 
-    draw_referee();
-    draw_keeper();
-    if (phase != SHOW || aim_y < 200) {
-        /* ball shadow + ball */
-        ellipse_fill((int)bx, (int)(kick_y + (aim_y - kick_y) * flyt) + (int)br, (int)br, 2, RGB(0, 2, 0));
-        circle_fill((int)bx, (int)by, (int)br, C_WHITE);
-        circle((int)bx, (int)by, (int)br, C_BLACK);
-        circle_fill((int)bx, (int)by, (int)(br / 3), C_BLACK);
-    }
-    draw_shooter();
+static int soccer_bg_variant(void)
+{
+    int cheer = phase == SHOW && last_goal != defending;
+    int v = cheer ? 1 + (int)((g_tick / 6) & 1) : 0;
+    if (phase == SHOW && post && (g_tick & 4)) v += 3;
+    return v;
+}
 
-    /* aiming reticle */
-    if (phase == AIM_X || phase == AIM_Y) {
-        uint8_t c = phase == AIM_X ? C_YELLOW : C_RED;
-        char buf[40];
-        if (phase == AIM_X) {
-            line((int)aim_x, GOAL_T - 10, (int)aim_x, GOAL_B + 10, c);
-        } else {
-            line((int)aim_x, GOAL_T - 10, (int)aim_x, GOAL_B + 10, C_YELLOW);
-            line((int)aim_x - 14, (int)aim_y, (int)aim_x + 14, (int)aim_y, c);
+static const Outfit REF_OUTFIT = { C_BLACK, C_BLACK, C_DGREY, RGB(1, 0, 0), C_SKIN, C_BLACK };
+static const Outfit YOU_OUTFIT = { RGB(0, 2, 3), RGB(7, 1, 0), RGB(4, 0, 0), RGB(2, 1, 0), C_SKIN, C_WHITE };
+static const Outfit CPU_OUTFIT = { C_RED, C_WHITE, C_LGREY, RGB(1, 0, 0), RGB(5, 3, 1), C_BLACK };
+
+/* Draw one object with its anchor at (x, y). */
+static void soccer_draw_obj(int kind, int x, int y)
+{
+    if (kind == OBJ_REF) { draw_person(x, y, DIR_RIGHT, 0, 2, &REF_OUTFIT); return; }
+    if (kind >= OBJ_KEEPER && kind < OBJ_KEEPER + 8) {
+        int pose = (kind - OBJ_KEEPER) / 2, def = (kind - OBJ_KEEPER) & 1;
+        const uint8_t shirt = def ? C_YELLOW : C_PURPLE, glove = def ? C_GREEN : C_YELLOW;
+        if (pose == 1) {                         /* jump, anchor (x, feet) */
+            rect(x - 8, y - 30, 16, 18, shirt);
+            rect(x - 7, y - 12, 5, 12, C_BLACK);
+            rect(x + 2, y - 12, 5, 12, C_BLACK);
+            circle_fill(x, y - 36, 6, C_SKIN);
+            line(x - 6, y - 30, x - 10, y - 50, shirt);
+            line(x + 6, y - 30, x + 10, y - 50, shirt);
+            circle_fill(x - 10, y - 52, 3, glove);
+            circle_fill(x + 10, y - 52, 3, glove);
+        } else if (pose == 0) {                  /* stand, anchor (x, goal line) */
+            rect(x - 8, y - 30, 16, 18, shirt);
+            rect(x - 7, y - 12, 5, 12, C_BLACK);
+            rect(x + 2, y - 12, 5, 12, C_BLACK);
+            circle_fill(x, y - 36, 6, C_SKIN);
+            line(x - 8, y - 28, x - 16, y - 40, shirt);
+            line(x + 8, y - 28, x + 16, y - 40, shirt);
+            circle_fill(x - 16, y - 41, 3, glove);
+            circle_fill(x + 16, y - 41, 3, glove);
+        } else {                                 /* dive, anchor (x, body centre) */
+            int dir = pose == 2 ? -1 : 1;
+            rect(x - 14, y - 6, 28, 12, shirt);
+            circle_fill(x + dir * 18, y, 6, C_SKIN);
+            rect(dir > 0 ? x - 28 : x + 14, y - 3, 14, 6, C_BLACK);
+            circle_fill(x + dir * 30, y - 6, 4, glove);
+            circle_fill(x + dir * 28, y + 6, 4, glove);
         }
-        circle((int)aim_x, (int)aim_y, 6, c);
+        return;
+    }
+    if (kind >= OBJ_SHADOW && kind < OBJ_SHADOW + 10) {
+        ellipse_fill(x, y, kind - OBJ_SHADOW, 2, RGB(0, 2, 0));
+        return;
+    }
+    if (kind >= OBJ_BALL && kind < OBJ_BALL + 40) {
+        int r = (kind - OBJ_BALL) / 4, inner = (kind - OBJ_BALL) % 4;
+        circle_fill(x, y, r, C_WHITE);
+        circle(x, y, r, C_BLACK);
+        circle_fill(x, y, inner, C_BLACK);
+        return;
+    }
+    if (kind >= OBJ_SHOOTER && kind < OBJ_SHOOTER + 6) {
+        int frame = (kind - OBJ_SHOOTER) / 2, def = (kind - OBJ_SHOOTER) & 1;
+        draw_person(x, y, DIR_RIGHT, frame, 2, def ? &CPU_OUTFIT : &YOU_OUTFIT);
+        return;
+    }
+    {
+        uint8_t c = (kind & 1) ? C_RED : C_YELLOW;
+        if (kind / 2 == OBJ_VLINE / 2) line(x, y, x, y + (GOAL_B - GOAL_T) + 20, c);
+        else if (kind / 2 == OBJ_HLINE / 2) line(x, y, x + 28, y, c);
+        else if (kind / 2 == OBJ_RING / 2) circle(x, y, 6, c);
+    }
+}
+
+#define ADD(k, ax, ay) do { if (n < max) { o[n].kind = (k); o[n].x = (ax); o[n].y = (ay); n++; } } while (0)
+
+/* Every moving thing in the frame, back to front. */
+static int soccer_objects(SceneObj *o, int max)
+{
+    int n = 0;
+    int show_target = defending && (LV[difficulty].show == 2 ? phase != WAIT
+                      : LV[difficulty].show == 1 ? (phase == FLY || phase == SHOW) : phase == SHOW);
+    ADD(OBJ_REF, 22, 150);
+    {   /* keeper */
+        int x = (int)kx;
+        if (dive == JUMP && kdive > 0.1f) ADD(OBJ_KEEPER + 2 + defending, x, GOAL_B - (int)(kdive * 14));
+        else if (dive == STAND || dive == JUMP || kdive < 0.2f) ADD(OBJ_KEEPER + defending, x, GOAL_B);
+        else ADD(OBJ_KEEPER + (dive == DIVE_L ? 4 : 6) + defending, x, GOAL_B - 20 - (int)(kdive * 22));
+    }
+    if (phase != SHOW || aim_y < 200) {
+        ADD(OBJ_SHADOW + (int)br, (int)bx, (int)(kick_y + (aim_y - kick_y) * flyt) + (int)br);
+        ADD(OBJ_BALL + (int)br * 4 + (int)(br / 3), (int)bx, (int)by);
+    }
+    {   /* shooter */
+        int x = 112, y = 172, frame = 0;
+        if (phase == RUNUP) {
+            int total = LV[difficulty].runup, done = total - timer;
+            x = 112 + 20 * done / (total > 0 ? total : 1);
+            y = 172 + 8 * done / (total > 0 ? total : 1);
+            frame = 1 + ((done / 6) & 1);
+            if (frame == 2) frame = 0;
+        } else if (phase == FLY || phase == SHOW) {
+            x = 134; y = 180;
+        }
+        ADD(OBJ_SHOOTER + frame * 2 + defending, x, y);
+    }
+    if (phase == AIM_X || phase == AIM_Y) {       /* aiming reticle */
+        int red = phase == AIM_Y;
+        ADD(OBJ_VLINE, (int)aim_x, GOAL_T - 10);
+        if (red) ADD(OBJ_HLINE + 1, (int)aim_x - 14, (int)aim_y);
+        ADD(OBJ_RING + red, (int)aim_x, (int)aim_y);
+    }
+    if (show_target) ADD(OBJ_RING + 1, (int)aim_x, (int)aim_y);
+    return n;
+}
+
+/* Scoreboard, panels and text. Drawn on top of everything. */
+static void soccer_draw_overlay(void)
+{
+    if (whistle_flash > 0) {                     /* the referee's whistle */
+        rect(44, 158, 4, 2, C_LGREY);
+        text_shadow(8, 136, "PHWEET!", C_YELLOW, 1);
+        line(50, 156, 56, 150, C_WHITE);
+        line(50, 159, 58, 159, C_WHITE);
+    }
+    if (phase == AIM_X || phase == AIM_Y) {
+        char buf[40];
         panel(60, 214, 200, 22);
         text_center(222, phase == AIM_X ? "Z: LOCK LEFT / RIGHT" : "Z: LOCK HEIGHT", C_WHITE, 1);
         if (clock_left > 0) {
@@ -389,7 +449,6 @@ static void soccer_draw(void)
         panel(12, 214, 296, 22);
         text_center(222, dive == STAND ? "LEFT / RIGHT: DIVE   UP: JUMP" : "DIVE!", C_WHITE, 1);
     }
-    if (show_target) circle((int)aim_x, (int)aim_y, 6, C_RED);
     if (phase == RUNUP || phase == AIM_X) {
         if (whistle_flash > 0) text_center(150, defending ? "DIVE AT THE KICK!" : "SHOOT!", C_YELLOW, 2);
     }
@@ -408,6 +467,34 @@ static void soccer_draw(void)
         text_center(80, msg, last_goal != defending ? C_YELLOW : C_RED, msg[0] == 'O' || msg[0] == 'T' ? 2 : 3);
 }
 
+/* Changes whenever anything the overlay shows changes. */
+static unsigned soccer_overlay_key(void)
+{
+    unsigned k = 2166136261u;
+#define MIX(v) (k = (k ^ (unsigned)(v)) * 16777619u)
+    MIX(phase); MIX(defending); MIX(whistle_flash > 0); MIX(shot); MIX(goals); MIX(opponent);
+    MIX(dive == STAND); MIX(last_goal);
+    MIX(clock_left > 0 ? (clock_left + TICK_HZ - 1) / TICK_HZ : 0);
+    MIX(clock_left < TICK_HZ * 2);
+    MIX((unsigned)(uintptr_t)note); MIX((unsigned)(uintptr_t)msg);
+#undef MIX
+    return k;
+}
+
+static void soccer_draw(void)
+{
+    SceneObj o[SCENE_MAX_OBJS];
+    int n = soccer_objects(o, SCENE_MAX_OBJS), i;
+    soccer_draw_bg(soccer_bg_variant());
+    for (i = 0; i < n; i++) soccer_draw_obj(o[i].kind, o[i].x, o[i].y);
+    soccer_draw_overlay();
+}
+
+static const Scene SOCCER_SCENE = {
+    6, soccer_draw_bg, soccer_bg_variant, soccer_objects, soccer_draw_obj,
+    soccer_draw_overlay, soccer_overlay_key
+};
+
 const Minigame GAME_SOCCER = {
     "PENALTY SHOOTOUT",
     "SHOOT: WAIT FOR THE REFEREE'S WHISTLE,\n"
@@ -420,5 +507,6 @@ const Minigame GAME_SOCCER = {
     { "SLOW AIM, NO SHOT CLOCK, TARGET SHOWN",
       "8S SHOT CLOCK, TARGET SHOWN AT THE KICK",
       "5S CLOCK, NO TARGET, FAST SHOTS",
-      "3.5S CLOCK, KEEPER READS YOU, NO MERCY" }
+      "3.5S CLOCK, KEEPER READS YOU, NO MERCY" },
+    &SOCCER_SCENE
 };

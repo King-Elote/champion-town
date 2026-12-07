@@ -96,11 +96,15 @@ static int better(int game, Record a, Record b)
     return a.first > b.first;
 }
 
+int records_disabled;        /* benchmarks play scripted games: don't save them */
+
 void records_finish(int game, int first, int second, int won)
 {
     Hall current;
     Record result = {1, first, second};
-    int dir = home_dir(), old_trophies, improved;
+    int dir, old_trophies, improved;
+    if (records_disabled) return;
+    dir = home_dir();
     if (dir < 0 || flock(dir, LOCK_EX) < 0 || read_hall(dir, &current) < 0) goto failed;
     old_trophies = current.trophies;
     if (won) current.trophies |= 1 << game;

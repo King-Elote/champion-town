@@ -42,6 +42,7 @@ static int eng_real = 1;                 /* 0 when running against engine_open_f
 static unsigned overlay_key = 0xFFFFFFFFu;
 static int tiles_trophies = -1;
 static int sprites_used;
+static const struct Scene *sc_cur;
 
 /* What the driver last gave the engine, kept so a C model of the RTL can
  * rebuild the picture the hardware draws (the engine's RAMs are write-only). */
@@ -84,14 +85,14 @@ int engine_open(uint32_t phys)
     return 0;
 }
 
-static unsigned long fpga_frames, arm_frames;
+static unsigned long fpga_frames, arm_frames, scene_frames;
 void engine_report(void)
 {
     unsigned long total = fpga_frames + arm_frames;
     if (!total) return;
-    fprintf(stderr, "engine: %lu frames drawn by FPGA tiles+sprites (%lu%%), "
+    fprintf(stderr, "engine: %lu frames drawn by FPGA tiles+sprites (%lu%%; %lu of them minigame), "
             "%lu drawn by ARM into the FPGA frame buffer\r\n",
-            fpga_frames, fpga_frames * 100 / total, arm_frames);
+            fpga_frames, fpga_frames * 100 / total, scene_frames, arm_frames);
 }
 
 void engine_close(void)
@@ -204,6 +205,7 @@ void engine_build_world(void)
     sprites_used = 0;
     memcpy(fb, save, sizeof(fb));
     tiles_trophies = g_trophies;
+    sc_cur = NULL;                          /* minigame graphics were replaced */
     overlay_key = 0xFFFFFFFFu;
     fprintf(stderr, "engine: %d unique tiles%s\r\n", ntiles,
             overflow ? " (some tiles did not fit, shown as tile 0)" : "");
@@ -243,6 +245,182 @@ void engine_frame_world(void)
     }
     REG(R_MODE) = 1;
     fpga_frames++;
+}
+
+/* ------------------------------------------------- minigame scenes */
+/* A minigame with a Scene (see game.h) is drawn by the engine too:
+ *   background variants -> tiles + one 20x15 map per variant; switching
+ *                          variant rewrites 75 map words
+ *   objects             -> each object kind is drawn once at a known anchor,
+ *                          cut into 16x16 sprite patterns (empty ones
+ *                          skipped) and cached; per frame the ARM only
+ *                          writes one attribute word per piece
+ *   overlay             -> FB overlay, re-sent only when its key changes */
+#define SC_ORX 160
+#define SC_ORY 120
+#define SC_MAX_KINDS 48
+#define SC_MAX_PIECES 12
+typedef struct { int kind, n; int8_t dx[SC_MAX_PIECES], dy[SC_MAX_PIECES]; uint8_t pat[SC_MAX_PIECES]; } KindCache;
+static int sc_variant = -1, sc_npat, sc_nkinds;
+static KindCache sc_kinds[SC_MAX_KINDS];
+static uint8_t *sc_maps;                  /* variants x 15 x 20 tile indices */
+
+/* Cut one object kind into sprite pieces. Returns its cache entry, or NULL
+ * when it does not fit in the 64 patterns left. */
+static KindCache *sc_add_kind(int kind)
+{
+    KindCache *kc;
+    int x0 = SCR_W, y0 = SCR_H, x1 = -1, y1 = -1, x, y, gx, gy, r;
+    if (sc_nkinds >= SC_MAX_KINDS) return NULL;
+    memset(fb, KEY_COLOR, sizeof(fb));
+    sc_cur->draw_obj(kind, SC_ORX, SC_ORY);
+    for (y = 0; y < SCR_H; y++)
+        for (x = 0; x < SCR_W; x++)
+            if (fb[y][x] != KEY_COLOR) {
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+            }
+    kc = &sc_kinds[sc_nkinds];
+    kc->kind = kind; kc->n = 0;
+    if (x1 >= 0 && (x0 == 0 || y0 == 0 || x1 == SCR_W - 1 || y1 == SCR_H - 1))
+        fprintf(stderr, "engine: object %d touches the edge of the cut-out area\r\n", kind);
+    for (gy = y0; gy <= y1; gy += 16)
+        for (gx = x0; gx <= x1; gx += 16) {
+            uint8_t cell[256];
+            int any = 0;
+            for (r = 0; r < 16; r++)
+                for (x = 0; x < 16; x++) {
+                    int px = gx + x, py = gy + r;
+                    uint8_t c = (px < SCR_W && py < SCR_H) ? fb[py][px] : KEY_COLOR;
+                    cell[r * 16 + x] = c;
+                    any |= c != KEY_COLOR;
+                }
+            if (!any) continue;
+            if (sc_npat >= 64 || kc->n >= SC_MAX_PIECES) return NULL;
+            upload_bytes(OFF_SPR + sc_npat * 256, cell, 256);
+            memcpy(m_spr[sc_npat], cell, 256);
+            kc->dx[kc->n] = (int8_t)(gx - SC_ORX);
+            kc->dy[kc->n] = (int8_t)(gy - SC_ORY);
+            kc->pat[kc->n] = (uint8_t)sc_npat++;
+            kc->n++;
+        }
+    sc_nkinds++;
+    return kc;
+}
+
+static KindCache *sc_find(int kind)
+{
+    int i;
+    for (i = 0; i < sc_nkinds; i++)
+        if (sc_kinds[i].kind == kind) return &sc_kinds[i];
+    return NULL;
+}
+
+/* Upload the background tiles for every variant of a scene. */
+static int sc_build(const Scene *sc)
+{
+    int ntiles = 0, v, tx, ty, r, i;
+    uint8_t cell[256];
+    free(sc_maps);
+    sc_maps = calloc((size_t)sc->variants, 15 * 20);
+    if (!sc_maps) return -1;
+    memset(m_tiles, 0, sizeof(m_tiles));
+    memset(m_map, 0, sizeof(m_map));
+    for (v = 0; v < sc->variants; v++) {
+        sc->draw_bg(v);
+        for (ty = 0; ty < 15; ty++)
+            for (tx = 0; tx < 20; tx++) {
+                int idx;
+                for (r = 0; r < 16; r++) memcpy(cell + r * 16, &fb[ty * 16 + r][tx * 16], 16);
+                idx = find_or_add(m_tiles, &ntiles, cell);
+                if (idx < 0) {
+                    fprintf(stderr, "engine: minigame background needs more than 256 tiles\r\n");
+                    return -1;
+                }
+                sc_maps[(v * 15 + ty) * 20 + tx] = (uint8_t)idx;
+            }
+    }
+    upload_bytes(OFF_TILES, &m_tiles[0][0], ntiles * 256);
+    upload_bytes(OFF_MAP, m_map, sizeof(m_map));
+    for (i = 0; i < 64; i++) { W(OFF_ATTR + i * 4) = 0; m_attr[i] = 0; }
+    sprites_used = 0;
+    sc_npat = sc_nkinds = 0;
+    sc_variant = -1;
+    sc_cur = sc;
+    tiles_trophies = -1;                    /* the town must be re-uploaded later */
+    overlay_key = 0xFFFFFFFFu;
+    REG(R_SX) = m_sx = 0;
+    REG(R_SY) = m_sy = 0;
+    fprintf(stderr, "engine: minigame on FPGA, %d background variants in %d unique tiles\r\n",
+            sc->variants, ntiles);
+    return 0;
+}
+
+int engine_frame_scene(const Scene *sc)
+{
+    SceneObj o[SCENE_MAX_OBJS];
+    int n, i, j, ns = 0, v;
+    unsigned k;
+
+    if (!sc) return -1;
+    if (sc != sc_cur && sc_build(sc)) { sc_cur = NULL; return -1; }
+
+    v = sc->bg_variant();
+    if (v != sc_variant) {                  /* switch background: rewrite the visible map */
+        int ty, tx;
+        for (ty = 0; ty < 15; ty++)
+            for (tx = 0; tx < 20; tx++) m_map[ty * 64 + tx] = sc_maps[(v * 15 + ty) * 20 + tx];
+        for (ty = 0; ty < 15; ty++)
+            for (tx = 0; tx < 20; tx += 4) W(OFF_MAP + ty * 64 + tx) = *(uint32_t *)&m_map[ty * 64 + tx];
+        sc_variant = v;
+    }
+
+    n = sc->objects(o, SCENE_MAX_OBJS);
+    for (i = 0; i < n; i++)                 /* make sure every kind has patterns */
+        if (!sc_find(o[i].kind) && !sc_add_kind(o[i].kind)) {
+            /* out of patterns: start over with only this frame's kinds */
+            sc_npat = sc_nkinds = 0;
+            for (j = 0; j < n; j++)
+                if (!sc_find(o[j].kind) && !sc_add_kind(o[j].kind)) {
+                    fprintf(stderr, "engine: minigame objects need more than 64 sprite patterns\r\n");
+                    sc_npat = sc_nkinds = 0;
+                    overlay_key = 0xFFFFFFFFu;
+                    return -1;
+                }
+            overlay_key = 0xFFFFFFFFu;      /* fb was used as scratch */
+            break;
+        }
+    for (i = 0; i < n; i++) {
+        KindCache *kc = sc_find(o[i].kind);
+        for (j = 0; j < kc->n; j++) {
+            int x = o[i].x + kc->dx[j], y = o[i].y + kc->dy[j];
+            uint32_t a;
+            if (ns >= 64) { fprintf(stderr, "engine: more than 64 sprites\r\n"); return -1; }
+            if (x <= -16 || x >= SCR_W || y <= -16 || y >= SCR_H) a = 0;   /* off screen */
+            else a = (1u << 31) | ((uint32_t)kc->pat[j] << 20) |
+                     ((uint32_t)(y & 0x3FF) << 10) | (uint32_t)(x & 0x3FF);
+            if (a != m_attr[ns]) { W(OFF_ATTR + ns * 4) = a; m_attr[ns] = a; }
+            ns++;
+        }
+    }
+    for (i = ns; i < sprites_used; i++) { W(OFF_ATTR + i * 4) = 0; m_attr[i] = 0; }
+    sprites_used = ns;
+
+    k = sc->overlay_key() ^ (engine_hud ? engine_hud_key * 2654435761u : 0);
+    if (k != overlay_key) {
+        memset(fb, KEY_COLOR, sizeof(fb));
+        sc->draw_overlay();
+        if (engine_hud) engine_hud();
+        copy_fb();
+        memcpy(m_ov, fb, sizeof(m_ov));
+        overlay_key = k;
+    }
+    REG(R_MODE) = 1;
+    fpga_frames++;
+    scene_frames++;
+    return 0;
 }
 
 /* ------------------------------------------------- correctness check */
@@ -360,6 +538,115 @@ static int compare_ms(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+/* ----------------------------------------- minigame (penalty shootout) */
+/* Scripted play: the same key presses every run, so every run draws the
+ * same frames (aiming, shots, dives, saves, cheering stands, ...). */
+static void soccer_step(int f)
+{
+    int quiet = (f / 500) & 1;              /* every other 500 frames: no Z, the shot clock runs out */
+    g_tick++;
+    input_script(!quiet && f % 40 == 0 ? K_A : f % 97 == 50 ? K_LEFT : f % 131 == 70 ? K_RIGHT
+                 : f % 173 == 90 ? K_UP : !quiet && f % 61 == 30 ? K_A : -1);
+    if (GAME_SOCCER.update()) GAME_SOCCER.start();
+    input_script(-1);
+}
+
+static void soccer_begin(int level)
+{
+    difficulty = level;
+    rng_seed(1234u + (unsigned)level);
+    g_tick = 0;
+    GAME_SOCCER.start();
+}
+
+#define SOCCER_CHECK 2000
+static int soccer_check(int level, int frames, int *hw_ok, int *hw_total)
+{
+    static uint8_t cpu[SCR_H][SCR_W], model[SCR_H][SCR_W];
+    int i, bad = 0;
+    soccer_begin(level);
+    for (i = 0; i < frames; i++) {
+        unsigned hits;
+        soccer_step(i);
+        GAME_SOCCER.draw();
+        memcpy(cpu, fb, sizeof(cpu));
+        if (engine_frame_scene(GAME_SOCCER.scene)) { bad++; continue; }
+        hits = model_frame(model);
+        if (memcmp(cpu, model, sizeof(cpu))) {
+            int y, x, n = 0;
+            for (y = 0; y < SCR_H; y++)
+                for (x = 0; x < SCR_W; x++) n += cpu[y][x] != model[y][x];
+            if (!bad) printf("  %s frame %d: %d pixels differ\n", levels[level], i, n);
+            bad++;
+        }
+        if (eng_real && i % 50 == 0) {
+            /* Let the engine draw this state for two whole frames. */
+            engine_wait_frame(); engine_wait_frame(); engine_wait_frame();
+            (*hw_total)++;
+            if ((REG(R_SPRDRAWN) & 0xFFFF) == (hits & 0xFFFF)) (*hw_ok)++;
+            else if (*hw_total - *hw_ok == 1)
+                printf("  %s frame %d: hardware drew %u sprite lines, model expects %u\n", levels[level],
+                       i, (unsigned)(REG(R_SPRDRAWN) & 0xFFFF), hits);
+        }
+    }
+    return bad;
+}
+
+static double soccer_time(int frames, int accelerated, double *render_ms)
+{
+    double elapsed = 0, render = 0;
+    int i;
+    soccer_begin(MEDIUM);
+    overlay_key = 0xFFFFFFFFu;
+    for (i = 0; i < frames; i++) {
+        double start, mid;
+        soccer_step(i);
+        start = now_ms();
+        if (accelerated) { engine_frame_scene(GAME_SOCCER.scene); mid = start; }
+        else { GAME_SOCCER.draw(); mid = now_ms(); engine_frame_fb(); }
+        __sync_synchronize();
+        elapsed += now_ms() - start;
+        render += mid - start;
+    }
+    if (render_ms) *render_ms = render / frames;
+    return elapsed / frames;
+}
+
+static int soccer_benchmark(int frames)
+{
+    int level, run, ok = 1, saved = difficulty;
+    double cpu[5], fpga[5], rend[5], r;
+    records_disabled = 1;
+    printf("\nPenalty shootout minigame: CPU-only vs FPGA (pitch = tiles, players/ball/aim = sprites,\n"
+           "scoreboard/text = overlay). Scripted play, same key presses every run.\n");
+    for (level = 0; level < 4; level++) {
+        int hw_ok = 0, hw_total = 0, bad = soccer_check(level, SOCCER_CHECK, &hw_ok, &hw_total);
+        printf("Correctness, %-6s: CPU frame vs FPGA frame %s (%d/%d frames identical)",
+               levels[level], bad ? "MISMATCH" : "MATCH", SOCCER_CHECK - bad, SOCCER_CHECK);
+        if (eng_real) printf("; hardware sprite lines %s (%d/%d)", hw_ok == hw_total ? "MATCH" : "MISMATCH",
+                             hw_ok, hw_total);
+        printf("\n");
+        if (bad || hw_ok != hw_total) ok = 0;
+    }
+    soccer_time(frames, 1, NULL);                 /* warm-up: cut the sprite patterns once */
+    for (run = 0; run < 5; run++) {
+        if (run % 2) fpga[run] = soccer_time(frames, 1, NULL);
+        cpu[run] = soccer_time(frames, 0, &r);
+        rend[run] = r;
+        if (!(run % 2)) fpga[run] = soccer_time(frames, 1, NULL);
+    }
+    qsort(cpu, 5, sizeof(double), compare_ms);
+    qsort(fpga, 5, sizeof(double), compare_ms);
+    qsort(rend, 5, sizeof(double), compare_ms);
+    printf("\n%-8s %16s %14s %16s %10s %9s\n", "game", "CPU ms/frame", "(render+copy)",
+           "FPGA ms/frame", "speedup", "CPU FPS*");
+    printf("%-8s %16.4f %6.3f+%-7.3f %16.4f %9.1fx %9.0f\n", "soccer", cpu[2], rend[2],
+           cpu[2] - rend[2], fpga[2], cpu[2] / fpga[2], 1000.0 / cpu[2]);
+    difficulty = saved;
+    records_disabled = 0;
+    return ok;
+}
+
 int engine_benchmark(int frames)
 {
     static const int counts[] = { 1, 2, 4 };
@@ -403,6 +690,8 @@ int engine_benchmark(int frames)
     printf("* frames per second the ARM could produce from its work time alone;\n"
            "  the FPGA version's ARM cost is listed as FPGA ms/frame (its FPS = 1000 / that).\n");
     if (eng_real) printf("FPGA worst line render: %u of 3200 clocks available\n", (unsigned)(REG(R_MAXCYC) & 0xFFFF));
+    if (!soccer_benchmark(frames)) all_ok = 0;
+    if (eng_real) printf("FPGA worst line render (minigame): %u of 3200 clocks available\n", (unsigned)(REG(R_MAXCYC) & 0xFFFF));
     printf("Result : %s\n", all_ok ? "MATCH" : "MISMATCH");
     world_bench_people(8);
     return all_ok ? 0 : 1;
