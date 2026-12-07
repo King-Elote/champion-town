@@ -1,0 +1,7 @@
+/champion_town
+__pycache__/
+fpga/quartus/db/
+fpga/quartus/incremental_db/
+fpga/quartus/output_files/
+fpga/quartus/soc_system/
+fpga/quartus/ip/champion_video/
