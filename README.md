@@ -73,13 +73,25 @@ words per frame instead of 19,200. The FPGA's worst line takes 792 of the
 CPU render time (0.565 to 0.602 ms) but no FPGA time, because sprites cost the
 hardware nothing extra per frame.
 
-**Minigame results (board, penalty shootout, median of 5).** All 2,000 scripted
-frames on each of the 4 difficulties MATCH, and the hardware sprite-line counts
-MATCH (40/40 per difficulty). CPU-only needs 4.748 ms of ARM time per frame
-(0.435 ms render + 4.313 ms copy). The FPGA version needs 0.0179 ms. That is a
-**265x** speedup. The worst minigame line takes 322 of the 3,200 clocks
-available. (Measured before hoops and tennis were added, when the check ran
-2,000 frames per difficulty; it now runs 1,000 per game per difficulty.)
+**Minigame results (board, median of 5, MEDIUM, same scripted play for both
+versions).** Every game MATCHes on every difficulty: 1,000/1,000 frames
+identical, and the hardware sprite-line counts match the model (20/20 checks).
+
+| game   | CPU-only ms/frame (render + copy) | FPGA ms/frame | speedup | CPU-only FPS* |
+|--------|-----------------------------------|---------------|---------|---------------|
+| soccer | 4.7772 (0.436 + 4.341)            | 0.0179        | 267.5x  | 209           |
+| hoops  | 4.4791 (0.161 + 4.318)            | 0.3545        | 12.6x   | 223           |
+| tennis | 4.4968 (0.181 + 4.316)            | 0.0407        | 110.6x  | 222           |
+| dash   | 4.4826 (0.161 + 4.321)            | 0.0897        | 50.0x   | 223           |
+
+As in the town, about 4.3 ms of the CPU-only time is the 76.8 KB frame copy
+through the bridge. The FPGA versions send only sprite words, map columns
+(dash) and, when its text changes, the overlay. The overlay explains the spread:
+soccer's text rarely changes, but in hoops the "ANGLE" readout changes while
+UP/DOWN is held, so the overlay is re-sent on many frames. The dash re-sends 15
+map words per new tile column. The worst minigame line takes 1,224 of the 3,200
+clocks available. (An earlier soccer-only run with 2,000 frames per difficulty
+gave the same picture: MATCH, 265x.)
 
 **Live metric.** While playing, the top of the town screen (or the bottom of a
 minigame) shows `FPGA 60 FPS  ARM 0.03 MS` or `ARM 60 FPS  ARM 9.80 MS`: frames shown in the last
